@@ -161,6 +161,9 @@ class TestBulkNodeParity:
             return tree
 
         legacy = _encode_step(build(make_point))
-        assert len(legacy["coverages"]) == 2
+        # 2 points now produce one MultiPointSeries coverage (PR #132), not one per point.
+        assert len(legacy["coverages"]) == 1
+        assert legacy["domainType"] == "MultiPointSeries"
+        assert len(legacy["coverages"][0]["domain"]["axes"]["composite"]["values"]) == 2
         assert _encode_step(bulkify(build(make_merged_point))) == legacy
         assert _encode_step(gridify(build(make_point))) == legacy

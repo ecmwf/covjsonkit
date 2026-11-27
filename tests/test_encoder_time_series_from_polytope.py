@@ -72,9 +72,8 @@ class TestTimeseriesFromPolytope:
         cov = covjson["coverages"][0]
 
         assert cov["domain"]["axes"] == {
-            "latitude": {"values": [48.0]},
-            "longitude": {"values": [11.0]},
-            "levelist": {"values": [0]},
+            "x": {"values": [11.0]},
+            "y": {"values": [48.0]},
             "t": {"values": ["2025-01-01T00:00:00Z", "2025-01-01T06:00:00Z"]},
         }
 
@@ -83,7 +82,7 @@ class TestTimeseriesFromPolytope:
                 "type": "NdArray",
                 "dataType": "float",
                 "shape": [2],
-                "axisNames": ["2t"],
+                "axisNames": ["t"],
                 "values": [264.931, 263.831],
             }
         }
@@ -100,8 +99,24 @@ class TestTimeseriesFromPolytope:
             "levelist": 0,
         }
 
+        assert covjson["referencing"] == [
+            {
+                "coordinates": ["x", "y"],
+                "system": {
+                    "type": "GeographicCRS",
+                    "id": "http://www.opengis.net/def/crs/OGC/1.3/CRS84",
+                },
+            },
+            {
+                "coordinates": ["t"],
+                "system": {"type": "TemporalRS", "calendar": "Gregorian"},
+            },
+        ]
+
     def test_standard_forecast_multiple_coverages(self):
-        # ce/efas/fc/sfc flood forecast: 2 dates × 2 steps × 2 points → 4 coverages
+        # ce/efas/fc/sfc flood forecast: 2 dates × 2 steps × 2 points.
+        # With >1 point the PointSeries request auto-upgrades to MultiPointSeries:
+        # one coverage per date, both points on a shared composite (x/y) axis.
         tree = chain(TensorIndexTree(), node("class", ("ce",)))
         cls = tip(tree)
 
@@ -128,6 +143,8 @@ class TestTimeseriesFromPolytope:
 
         covjson = Covjsonkit().encode("CoverageCollection", "PointSeries").from_polytope(tree)
 
+        assert covjson["domainType"] == "MultiPointSeries"
+
         shared_metadata = {
             "class": "ce",
             "domain": "g",
@@ -141,22 +158,113 @@ class TestTimeseriesFromPolytope:
             "levelist": 0,
         }
 
+        # One coverage per date; composite = [[lon, lat], ...]; ranges row-major [t, composite].
         expected = [
-            (51.5, 6.5, ["2026-01-01T06:00:00Z", "2026-01-02T06:00:00Z"], [12.5, 19.3], "2026-01-01T00:00:00Z"),
-            (51.5, 6.5, ["2026-01-01T18:00:00Z", "2026-01-02T18:00:00Z"], [15.8, 22.6], "2026-01-01T12:00:00Z"),
-            (52.0, 7.0, ["2026-01-01T06:00:00Z", "2026-01-02T06:00:00Z"], [8.7, 14.1], "2026-01-01T00:00:00Z"),
-            (52.0, 7.0, ["2026-01-01T18:00:00Z", "2026-01-02T18:00:00Z"], [10.2, 16.9], "2026-01-01T12:00:00Z"),
+            (
+                ["2026-01-01T06:00:00Z", "2026-01-02T06:00:00Z"],
+                [12.5, 8.7, 19.3, 14.1],
+                "2026-01-01T00:00:00Z",
+            ),
+            (
+                ["2026-01-01T18:00:00Z", "2026-01-02T18:00:00Z"],
+                [15.8, 10.2, 22.6, 16.9],
+                "2026-01-01T12:00:00Z",
+            ),
         ]
         assert len(covjson["coverages"]) == len(expected)
-        for cov, (lat, lon, t, vals, date) in zip(covjson["coverages"], expected):
-            assert cov["domain"]["axes"] == {
-                "latitude": {"values": [lat]},
-                "longitude": {"values": [lon]},
-                "levelist": {"values": [0]},
-                "t": {"values": t},
+        for cov, (t, vals, date) in zip(covjson["coverages"], expected):
+            assert cov["domain"]["axes"]["t"] == {"values": t}
+            assert cov["domain"]["axes"]["composite"] == {
+                "dataType": "tuple",
+                "coordinates": ["x", "y"],
+                "values": [[6.5, 51.5], [7.0, 52.0]],
             }
-            assert cov["ranges"]["dis06"]["values"] == vals
+            assert cov["ranges"]["dis06"] == {
+                "type": "NdArray",
+                "dataType": "float",
+                "shape": [2, 2],
+                "axisNames": ["t", "composite"],
+                "values": vals,
+            }
             assert cov["mars:metadata"] == {**shared_metadata, "Forecast date": date}
+
+    def test_efas_anoffset_shifts_valid_time(self):
+        # class=ce, stream=efas regular forecast with anoffset present:
+        # valid_datetime = forecast_issue_datetime + step - anoffset.
+        # Here 00:00 + step 6h - anoffset 6h = 00:00.
+        tree = chain(
+            TensorIndexTree(),
+            node("class", ("ce",)),
+            node("date", (np.datetime64("2026-01-01T00:00:00"),)),
+            node("domain", ("g",)),
+            node("expver", ("0001",)),
+            node("levtype", ("sfc",)),
+            node("model", ("lisflood",)),
+            node("origin", ("ecmf",)),
+            node("param", ("240023",)),
+            node("step", (6,)),
+            node("stream", ("efas",)),
+            node("type", ("fc",)),
+            node("anoffset", (6,)),
+            make_point(51.5, 6.5, [12.5]),
+        )
+
+        covjson = Covjsonkit().encode("CoverageCollection", "PointSeries").from_polytope(tree)
+
+        cov = covjson["coverages"][0]
+        assert cov["domain"]["axes"]["t"]["values"] == ["2026-01-01T00:00:00Z"]
+        assert cov["ranges"]["dis06"]["values"] == [12.5]
+        # anoffset is preserved in the metadata.
+        assert cov["mars:metadata"]["anoffset"] == 6
+
+    def test_efas_anoffset_absent_leaves_valid_time_unchanged(self):
+        # No anoffset in an efas request → valid-time is plain date + step
+        # (00:00 + 6h = 06:00), defaulting anoffset to 0h.
+        tree = chain(
+            TensorIndexTree(),
+            node("class", ("ce",)),
+            node("date", (np.datetime64("2026-01-01T00:00:00"),)),
+            node("domain", ("g",)),
+            node("expver", ("0001",)),
+            node("levtype", ("sfc",)),
+            node("model", ("lisflood",)),
+            node("origin", ("ecmf",)),
+            node("param", ("240023",)),
+            node("step", (6,)),
+            node("stream", ("efas",)),
+            node("type", ("fc",)),
+            make_point(51.5, 6.5, [12.5]),
+        )
+
+        covjson = Covjsonkit().encode("CoverageCollection", "PointSeries").from_polytope(tree)
+
+        cov = covjson["coverages"][0]
+        assert cov["domain"]["axes"]["t"]["values"] == ["2026-01-01T06:00:00Z"]
+        assert "anoffset" not in cov["mars:metadata"]
+
+    def test_anoffset_ignored_for_non_efas_stream(self):
+        # anoffset can appear on other streams, but the correction is restricted
+        # to stream=efas. Here class=od, stream=oper with anoffset=6 must NOT be
+        # shifted: valid-time stays date + step (00:00 + 6h = 06:00).
+        tree = chain(
+            TensorIndexTree(),
+            node("class", ("od",)),
+            node("date", (np.datetime64("2026-01-01T00:00:00"),)),
+            node("domain", ("g",)),
+            node("expver", ("0001",)),
+            node("levtype", ("sfc",)),
+            node("param", ("167",)),
+            node("step", (6,)),
+            node("stream", ("oper",)),
+            node("type", ("fc",)),
+            node("anoffset", (6,)),
+            make_point(51.5, 6.5, [264.9]),
+        )
+
+        covjson = Covjsonkit().encode("CoverageCollection", "PointSeries").from_polytope(tree)
+
+        cov = covjson["coverages"][0]
+        assert cov["domain"]["axes"]["t"]["values"] == ["2026-01-01T06:00:00Z"]
 
     def test_multiple_params(self):
         # 1 date, 2 params (167 = 2t, 168 = 2d), 1 step, 1 point → 1 coverage with both params
@@ -180,14 +288,13 @@ class TestTimeseriesFromPolytope:
         cov = covjson["coverages"][0]
 
         assert cov["domain"]["axes"] == {
-            "latitude": {"values": [48.0]},
-            "longitude": {"values": [11.0]},
-            "levelist": {"values": [0]},
+            "x": {"values": [11.0]},
+            "y": {"values": [48.0]},
             "t": {"values": ["2025-01-01T00:00:00Z"]},
         }
         assert cov["ranges"] == {
-            "2t": {"type": "NdArray", "dataType": "float", "shape": [1], "axisNames": ["2t"], "values": [264.9]},
-            "2d": {"type": "NdArray", "dataType": "float", "shape": [1], "axisNames": ["2d"], "values": [250.1]},
+            "2t": {"type": "NdArray", "dataType": "float", "shape": [], "axisNames": [], "values": [264.9]},
+            "2d": {"type": "NdArray", "dataType": "float", "shape": [], "axisNames": [], "values": [250.1]},
         }
         assert cov["mars:metadata"] == {
             "class": "od",
@@ -200,6 +307,41 @@ class TestTimeseriesFromPolytope:
             "number": 0,
             "levelist": 0,
         }
+
+    def test_real_level_single_point(self):
+        tree = chain(
+            TensorIndexTree(),
+            node("class", ("od",)),
+            node("date", (np.datetime64("2025-01-01T00:00:00"),)),
+            node("domain", ("g",)),
+            node("expver", ("0001",)),
+            node("levtype", ("pl",)),
+            node("levelist", (850,)),
+            node("param", ("167",)),
+            node("step", (0,)),
+            node("stream", ("oper",)),
+            node("type", ("fc",)),
+            make_point(48.0, 11.0, [264.931]),
+        )
+
+        covjson = Covjsonkit().encode("CoverageCollection", "PointSeries").from_polytope(tree)
+
+        assert len(covjson["coverages"]) == 1
+        cov = covjson["coverages"][0]
+
+        assert cov["domain"]["axes"] == {
+            "x": {"values": [11.0]},
+            "y": {"values": [48.0]},
+            "z": {"values": [850]},
+            "t": {"values": ["2025-01-01T00:00:00Z"]},
+        }
+        assert covjson["referencing"][-1] == {
+            "coordinates": ["z"],
+            "system": {"type": "VerticalCRS"},
+        }
+        assert cov["ranges"]["2t"]["axisNames"] == []
+        assert cov["ranges"]["2t"]["shape"] == []
+        assert cov["mars:metadata"]["levelist"] == 850
 
 
 class TestTimeseriesFromPolytopeReforecast:
@@ -220,9 +362,8 @@ class TestTimeseriesFromPolytopeReforecast:
 
         # t = hdate(2025-07-14T06:00) + step(6h) = 2025-07-14T12:00:00Z
         assert cov["domain"]["axes"] == {
-            "latitude": {"values": [51.5]},
-            "longitude": {"values": [6.5]},
-            "levelist": {"values": [0]},
+            "x": {"values": [6.5]},
+            "y": {"values": [51.5]},
             "t": {"values": ["2025-07-14T12:00:00Z"]},
         }
 
@@ -230,8 +371,8 @@ class TestTimeseriesFromPolytopeReforecast:
             "dis06": {
                 "type": "NdArray",
                 "dataType": "float",
-                "shape": [1],
-                "axisNames": ["dis06"],
+                "shape": [],
+                "axisNames": [],
                 "values": [42.17],
             }
         }
@@ -275,7 +416,7 @@ class TestTimeseriesFromPolytopeReforecast:
         assert cov["mars:metadata"] == EXPECTED_HDATE_METADATA
 
     def test_two_points(self):
-        # 1 hdate, 2 points → 2 coverages (one per point)
+        # 1 hdate, 2 points → auto-switch to a single MultiPointSeries coverage
         tree = chain(
             TensorIndexTree(),
             node("class", ("ce",)),
@@ -289,23 +430,20 @@ class TestTimeseriesFromPolytopeReforecast:
 
         covjson = Covjsonkit().encode("CoverageCollection", "PointSeries").from_polytope_reforecast(tree)
 
-        expected = [
-            (51.5, 6.5, [42.17]),
-            (52.0, 7.0, [38.91]),
-        ]
-        assert len(covjson["coverages"]) == len(expected)
-        for cov, (lat, lon, vals) in zip(covjson["coverages"], expected):
-            assert cov["domain"]["axes"] == {
-                "latitude": {"values": [lat]},
-                "longitude": {"values": [lon]},
-                "levelist": {"values": [0]},
-                "t": {"values": ["2025-07-14T12:00:00Z"]},
-            }
-            assert cov["ranges"]["dis06"]["values"] == vals
-            assert cov["mars:metadata"] == EXPECTED_HDATE_METADATA
+        assert covjson["domainType"] == "MultiPointSeries"
+        assert len(covjson["coverages"]) == 1
+        cov = covjson["coverages"][0]
+        assert cov["domain"]["axes"]["t"]["values"] == ["2025-07-14T12:00:00Z"]
+        # composite is [x, y] = [lon, lat] per spec.
+        assert cov["domain"]["axes"]["composite"]["values"] == [[6.5, 51.5], [7.0, 52.0]]
+        assert cov["ranges"]["dis06"]["shape"] == [1, 2]
+        assert cov["ranges"]["dis06"]["axisNames"] == ["t", "composite"]
+        # Row-major [t, composite]: t0 → point0, point1.
+        assert cov["ranges"]["dis06"]["values"] == [42.17, 38.91]
+        assert cov["mars:metadata"] == EXPECTED_HDATE_METADATA
 
     def test_two_points_two_times(self):
-        # 2 hdate values × 2 points → 2 coverages (one per point, hdates collapsed)
+        # 2 hdate values × 2 points → single MultiPointSeries coverage (hdates on t-axis)
         tree = chain(TensorIndexTree(), node("class", ("ce",)), node("date", (np.datetime64("2024-03-01"),)))
         date = tip(tree)
 
@@ -324,16 +462,15 @@ class TestTimeseriesFromPolytopeReforecast:
 
         covjson = Covjsonkit().encode("CoverageCollection", "PointSeries").from_polytope_reforecast(tree)
 
-        expected = [
-            (51.5, ["2025-07-14T12:00:00Z", "2025-07-14T18:00:00Z"], [42.17, 55.30]),
-            (52.0, ["2025-07-14T12:00:00Z", "2025-07-14T18:00:00Z"], [38.91, 49.62]),
-        ]
-        assert len(covjson["coverages"]) == len(expected)
-        for cov, (lat, t, vals) in zip(covjson["coverages"], expected):
-            assert cov["domain"]["axes"]["latitude"]["values"] == [lat]
-            assert cov["domain"]["axes"]["t"]["values"] == t
-            assert cov["ranges"]["dis06"]["values"] == vals
-            assert cov["mars:metadata"] == EXPECTED_HDATE_METADATA
+        assert covjson["domainType"] == "MultiPointSeries"
+        assert len(covjson["coverages"]) == 1
+        cov = covjson["coverages"][0]
+        assert cov["domain"]["axes"]["t"]["values"] == ["2025-07-14T12:00:00Z", "2025-07-14T18:00:00Z"]
+        assert cov["domain"]["axes"]["composite"]["values"] == [[6.5, 51.5], [7.0, 52.0]]
+        assert cov["ranges"]["dis06"]["shape"] == [2, 2]
+        # Row-major [t, composite]: t0 → p0,p1 ; t1 → p0,p1.
+        assert cov["ranges"]["dis06"]["values"] == [42.17, 38.91, 55.30, 49.62]
+        assert cov["mars:metadata"] == EXPECTED_HDATE_METADATA
 
     def test_multiple_steps(self):
         """Single hdate, two steps (6h, 12h), single point → 1 coverage with 2 t-values."""
@@ -364,9 +501,8 @@ class TestTimeseriesFromPolytopeReforecast:
         cov = covjson["coverages"][0]
 
         assert cov["domain"]["axes"] == {
-            "latitude": {"values": [51.5]},
-            "longitude": {"values": [6.5]},
-            "levelist": {"values": [0]},
+            "x": {"values": [6.5]},
+            "y": {"values": [51.5]},
             "t": {"values": ["2025-07-14T12:00:00Z", "2025-07-14T18:00:00Z"]},
         }
         assert cov["ranges"]["dis06"]["values"] == [42.17, 55.30]
@@ -401,14 +537,13 @@ class TestTimeseriesFromPolytopeReforecast:
         cov = covjson["coverages"][0]
 
         assert cov["domain"]["axes"] == {
-            "latitude": {"values": [51.5]},
-            "longitude": {"values": [6.5]},
-            "levelist": {"values": [0]},
+            "x": {"values": [6.5]},
+            "y": {"values": [51.5]},
             "t": {"values": ["2025-07-14T12:00:00Z"]},
         }
         assert cov["ranges"] == {
-            "dis06": {"type": "NdArray", "dataType": "float", "shape": [1], "axisNames": ["dis06"], "values": [42.17]},
-            "rowe": {"type": "NdArray", "dataType": "float", "shape": [1], "axisNames": ["rowe"], "values": [99.5]},
+            "dis06": {"type": "NdArray", "dataType": "float", "shape": [], "axisNames": [], "values": [42.17]},
+            "rowe": {"type": "NdArray", "dataType": "float", "shape": [], "axisNames": [], "values": [99.5]},
         }
         assert cov["mars:metadata"] == EXPECTED_HDATE_METADATA
 
@@ -489,6 +624,102 @@ class TestTimeseriesFromPolytopeReforecast:
         # Round-trip through the JSON module to ensure it can be deserialised back to a dict
         deserialised = json_module.loads(serialised)
         assert deserialised == covjson
+
+
+class TestTimeseriesFromPolytopeMonthly:
+    def test_monthly_surface_x_y_t(self):
+        """from_polytope_month: one year, two months, surface → x/y/t axes, no z, two references."""
+        tree = chain(
+            TensorIndexTree(),
+            node("class", ("d1",)),
+            node("stream", ("clmn",)),
+            node("levtype", ("sfc",)),
+            node("number", (0,)),
+            node("year", (2020,)),
+            node("month", (2, 3)),
+            node("param", ("167",)),
+            make_point(48.0, 11.0, [300.0, 301.0]),
+        )
+
+        covjson = Covjsonkit().encode("CoverageCollection", "PointSeries").from_polytope_month(tree)
+
+        assert len(covjson["coverages"]) == 1
+        cov = covjson["coverages"][0]
+
+        assert set(cov["domain"]["axes"].keys()) == {"x", "y", "t"}
+        assert cov["domain"]["axes"]["x"] == {"values": [11.0]}
+        assert cov["domain"]["axes"]["y"] == {"values": [48.0]}
+        assert "z" not in cov["domain"]["axes"]
+        assert cov["domain"]["axes"]["t"]["values"] == [
+            "2020-02-01T00:00:00Z",
+            "2020-03-01T00:00:00Z",
+        ]
+
+        assert cov["ranges"]["2t"]["axisNames"] == ["t"]
+        assert cov["ranges"]["2t"]["shape"] == [2]
+
+        assert covjson["referencing"] == [
+            {
+                "coordinates": ["x", "y"],
+                "system": {
+                    "type": "GeographicCRS",
+                    "id": "http://www.opengis.net/def/crs/OGC/1.3/CRS84",
+                },
+            },
+            {
+                "coordinates": ["t"],
+                "system": {"type": "TemporalRS", "calendar": "Gregorian"},
+            },
+        ]
+
+
+class TestTimeseriesFromPolytopeStep:
+    def test_step_surface_x_y_t(self):
+        """from_polytope_step: one date, two time offsets, surface → x/y/t axes, no z, two references."""
+        from datetime import timedelta
+
+        tree = chain(
+            TensorIndexTree(),
+            node("class", ("od",)),
+            node("date", (np.datetime64("2025-01-01T00:00:00"),)),
+            node("domain", ("g",)),
+            node("expver", ("0001",)),
+            node("levtype", ("sfc",)),
+            node("param", ("167",)),
+            node("step", (0,)),
+            node("stream", ("oper",)),
+            node("type", ("fc",)),
+            node("time", (timedelta(0), timedelta(hours=6))),
+            make_point(48.0, 11.0, [264.0, 263.0]),
+        )
+
+        covjson = Covjsonkit().encode("CoverageCollection", "PointSeries").from_polytope_step(tree)
+
+        assert len(covjson["coverages"]) == 1
+        cov = covjson["coverages"][0]
+
+        assert set(cov["domain"]["axes"].keys()) == {"x", "y", "t"}
+        assert cov["domain"]["axes"]["x"] == {"values": [11.0]}
+        assert cov["domain"]["axes"]["y"] == {"values": [48.0]}
+        assert "z" not in cov["domain"]["axes"]
+        assert len(cov["domain"]["axes"]["t"]["values"]) == 2
+
+        assert cov["ranges"]["2t"]["axisNames"] == ["t"]
+        assert cov["ranges"]["2t"]["shape"] == [2]
+
+        assert covjson["referencing"] == [
+            {
+                "coordinates": ["x", "y"],
+                "system": {
+                    "type": "GeographicCRS",
+                    "id": "http://www.opengis.net/def/crs/OGC/1.3/CRS84",
+                },
+            },
+            {
+                "coordinates": ["t"],
+                "system": {"type": "TemporalRS", "calendar": "Gregorian"},
+            },
+        ]
 
     def test_non_ce_efcl_hdate_not_collapsed(self):
         """The collapse is gated to class=ce + stream=efcl. Other reanalysis-style
