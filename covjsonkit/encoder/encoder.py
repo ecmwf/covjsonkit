@@ -964,6 +964,96 @@ class Encoder(ABC):
         ref = pd.Timestamp(hdate) + Encoder._reforecast_timedelta(rec.get("time"))
         return ref
 
+    # -- MultiPointSeries (area encoders; experiment) --------------------------------------------------------
+
+    #: Area encoders (BoundingBox, Wkt, Circle, Frame, Shapefile) set this: they emit one MultiPointSeries
+    #: coverage per (run, member) with every valid time of the run on ``t``.
+    series_coverages = False
+
+    @staticmethod
+    def _valid_time_iso(reference, step=None) -> str:
+        """ISO-8601 ``...Z`` valid time: ``reference`` (a ``...Z`` string or timestamp) plus ``step``.
+
+        ``step`` is a tree step value (hours, ``"XhYm"``, timedelta) or a ready :class:`datetime.timedelta`.
+        """
+        if isinstance(reference, str):
+            reference = reference[:-1] if reference.endswith("Z") else reference
+        ref = pd.Timestamp(reference)
+        if ref.tzinfo is not None:
+            ref = ref.tz_convert("UTC").tz_localize(None)
+        if step is not None:
+            if not isinstance(step, timedelta):
+                step = Encoder._reforecast_step_timedelta(normalize_step_value(step))
+            ref = ref + step
+        return ref.isoformat() + "Z"
+
+    def add_series_coverage(self, mars_metadata, t, composite, values):
+        """Append one MultiPointSeries coverage.
+
+        ``t`` is the ordered list of valid times, ``composite`` the list of ``[lat, lon, level]`` tuples and
+        ``values`` maps each parameter to one row per time (a list of ``len(composite)`` values, or ``None``
+        for a time without data).  Each range is ``[len(t), len(composite)]``, row-major (time outer), with
+        axis names ``["t", "composite"]``; absent values and rows are ``None`` (``null``).
+        """
+        n = len(composite)
+        coverage = {"mars:metadata": mars_metadata, "type": "Coverage"}
+        coverage["domain"] = {
+            "type": "Domain",
+            "axes": {
+                "t": {"values": list(t)},
+                "composite": {
+                    "dataType": "tuple",
+                    "coordinates": self.covjson["referencing"][0]["coordinates"],
+                    "values": composite,
+                },
+            },
+        }
+        ranges = {}
+        for parameter, rows in values.items():
+            if len(rows) != len(t):
+                raise ValueError(f"{len(rows)} rows of values for {len(t)} times of parameter {parameter!r}")
+            flat = []
+            for row in rows:
+                if row is None:
+                    flat.extend([None] * n)
+                    continue
+                if len(row) != n:
+                    raise ValueError(f"{len(row)} values for {n} points of parameter {parameter!r}")
+                flat.extend(row)
+            ranges[self.convert_param_id_to_param(parameter)] = {
+                "type": "NdArray",
+                "dataType": "float",
+                "shape": [len(t), n],
+                "axisNames": ["t", "composite"],
+                "values": flat,
+            }
+        coverage["ranges"] = ranges
+        self.covjson["domainType"] = "MultiPointSeries"
+        self.covjson["coverages"].append(coverage)
+
+    def add_series_coverages(self, combined_dict, coords, mars_metadata):
+        """One series coverage per (date, number) from ``combined_dict[date][number][param][step]``.
+
+        ``date`` is the run (``"...Z"``), the steps become the valid times on ``t`` (ascending), the
+        composite is ``coords[date]["composite"]`` (already expanded over the levels).  The coverage's
+        ``mars:metadata`` has no ``step`` (it varies along ``t``).
+        """
+
+        def step_delta(step):
+            return self._reforecast_step_timedelta(normalize_step_value(step))
+
+        for date in combined_dict:
+            for num in combined_dict[date]:
+                by_param = combined_dict[date][num]
+                steps = sorted(by_param[self.parameters[0]].keys(), key=step_delta)
+                mm = mars_metadata.copy()
+                mm["number"] = num
+                mm.pop("step", None)
+                mm["Forecast date"] = date
+                t = [self._valid_time_iso(date, step_delta(s)) for s in steps]
+                values = {para: [by_param[para][s] for s in steps] for para in by_param}
+                self.add_series_coverage(mm, t, coords[date]["composite"], values)
+
     @staticmethod
     def _tree_has_axis(tree, axis_name) -> bool:
         stack = [tree]
@@ -977,8 +1067,11 @@ class Encoder(ABC):
                 stack.append(child)
         return False
 
-    def _reforecast_records(self, result):
+    def _reforecast_records(self, result, keep_missing=False):
         """Flatten a reforecast result tree into per-value records.
+
+        With ``keep_missing`` a leaf value of ``None`` (no data) is kept as a record whose
+        ``__value__`` is ``None``, so a caller can still see the step it belongs to.
 
         Every leaf value is expanded into a dict of ``{axis_name: value}`` for
         the full root-to-leaf path (latitude/longitude included), using the same
@@ -995,7 +1088,7 @@ class Encoder(ABC):
             axis_values = [values for _, values in full_path]
             for idx, combo in enumerate(itertools.product(*axis_values)):
                 value = flat_result[idx]
-                if value is None:
+                if value is None and not keep_missing:
                     continue
                 records.append(dict(zip(axis_names, combo)))
                 records[-1]["__value__"] = value
@@ -1044,6 +1137,9 @@ class Encoder(ABC):
                 },
             }
         )
+
+        if self.series_coverages:
+            return self._from_polytope_reforecast_series(result)
 
         # Axes that should not leak into the per-coverage mars:metadata block.
         exclude_meta = {
@@ -1143,5 +1239,103 @@ class Encoder(ABC):
             for para, point_vals in cov["values"].items():
                 val_dict[para] = [point_vals[pt] for pt in cov["points"]]
             self.add_coverage(cov["meta"], coords, val_dict)
+
+        return self.covjson
+
+    def _from_polytope_reforecast_series(self, result) -> dict:
+        """Separate-datetime reforecast as MultiPointSeries (area encoders).
+
+        One coverage per ``(reference-datetime, number)``, where the reference is ``hdate + time`` (``date +
+        time`` for efas).  ``t`` holds every valid time (``reference + step``) the run has in the result tree,
+        ascending, including steps for which no member has data (the planned time axis); a member without
+        data at one of them has ``null`` there.  The composite is the member's
+        points in order of first appearance (all steps), and ``mars:metadata`` has no ``step``.  Coverages
+        are ordered by (reference, number).  The reference must already have been added.
+        """
+        # Axes that should not leak into the per-coverage mars:metadata block.
+        exclude_meta = {
+            "latitude",
+            "longitude",
+            "hdate",
+            "time",
+            "step",
+            "param",
+            "number",
+            "levelist",
+        }
+
+        runs = {}
+        run_times = {}  # reference -> {valid timestamp: ISO string}
+        param_order = []
+
+        for rec in self._reforecast_records(result, keep_missing=True):
+            value = rec["__value__"]
+            step = self._reforecast_step_timedelta(normalize_step_value(rec.get("step", 0)))
+            ref = self._reforecast_reference(rec)
+            valid = ref + step
+            if value is None:
+                # no data: the step still belongs on the run's t axis (the planned time axis), as a null row
+                run_times.setdefault(ref, {})[valid] = valid.isoformat() + "Z"
+                continue
+            lat = float(rec["latitude"])
+            lon = float(rec["longitude"])
+            level = rec.get("levelist", 0)
+            try:
+                level = int(level)
+            except (TypeError, ValueError):
+                pass
+            number = rec.get("number", 0)
+            try:
+                number = int(number)
+            except (TypeError, ValueError):
+                pass
+            para = rec.get("param")
+
+            key = (ref, number)
+            if key not in runs:
+                meta = {}
+                for name in rec:
+                    if name == "__value__" or name in exclude_meta:
+                        continue
+                    meta[name] = self._reforecast_stringify(rec[name])
+                meta["number"] = number
+                is_ce = rec.get("class") == "ce"
+                if is_ce and rec.get("stream") == "efas":
+                    # date + time is the run reference; drop the raw date so it
+                    # doesn't duplicate "Forecast date".
+                    meta.pop("date", None)
+                    meta["Forecast date"] = ref.isoformat() + "Z"
+                elif not (is_ce and rec.get("stream") == "efcl"):
+                    # efcl coverages are delineated by their valid times, which
+                    # the t-axis already carries, so they get no "Forecast date".
+                    meta["Forecast date"] = ref.isoformat() + "Z"
+                runs[key] = {"points": [], "point_index": {}, "values": {}, "meta": meta}
+
+            cov = runs[key]
+            run_times.setdefault(ref, {})[valid] = valid.isoformat() + "Z"
+            point = (lat, lon, level)
+            if point not in cov["point_index"]:
+                cov["point_index"][point] = len(cov["points"])
+                cov["points"].append(point)
+            if para not in param_order:
+                param_order.append(para)
+            cov["values"].setdefault(para, {})[(valid, point)] = float(value)
+
+        if not runs:
+            raise ValueError("No data was returned.")
+
+        for para in param_order:
+            self.add_parameter(para)
+
+        for key in sorted(runs, key=lambda k: (k[0], k[1])):
+            cov = runs[key]
+            times = sorted(run_times[key[0]])
+            composite = [[lat, lon, level] for (lat, lon, level) in cov["points"]]
+            values = {
+                para: [[cov["values"][para].get((valid, pt)) for pt in cov["points"]] for valid in times]
+                for para in param_order
+                if para in cov["values"]
+            }
+            self.add_series_coverage(cov["meta"], [run_times[key[0]][v] for v in times], composite, values)
 
         return self.covjson

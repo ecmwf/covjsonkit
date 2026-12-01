@@ -2,12 +2,15 @@ import gc
 import logging
 import time
 
-import pandas as pd
-
 from .encoder import Encoder, normalize_step_value
 
 
 class Wkt(Encoder):
+    # from_polytope* emit MultiPointSeries (one coverage per run and member; the collection's domainType
+    # becomes "MultiPointSeries" when the first one is added); from_xarray and add_coverage/add_domain/
+    # add_range keep the MultiPoint layout.
+    series_coverages = True
+
     def __init__(self, type, domaintype):
         super().__init__(type, domaintype)
         self.covjson["domainType"] = "MultiPoint"
@@ -187,20 +190,8 @@ class Wkt(Encoder):
                 for cor in coord:
                     coords[date]["composite"].append([cor[0], cor[1], level])
 
-        for date in combined_dict.keys():
-            for num in combined_dict[date].keys():
-                val_dict = {}
-                for step in combined_dict[date][num][self.parameters[0]].keys():
-                    val_dict[step] = {}
-                for para in combined_dict[date][num].keys():
-                    for step in combined_dict[date][num][para].keys():
-                        val_dict[step][para] = combined_dict[date][num][para][step]
-                for step in val_dict.keys():
-                    mm = mars_metadata.copy()
-                    mm["number"] = num
-                    mm["step"] = normalize_step_value(step)
-                    mm["Forecast date"] = date
-                    self.add_coverage(mm, coords[date], val_dict[step])
+        # One MultiPointSeries coverage per (date, number): the steps are the valid times on t.
+        self.add_series_coverages(combined_dict, coords, mars_metadata)
 
         return self.covjson
 
@@ -250,17 +241,14 @@ class Wkt(Encoder):
 
         # points = len(coords[fields["dates"][0]]["composite"])
 
+        # One composite per date: every spatial point repeated over the levels (level-major).
         coordinates = {}
 
         for date in coords.keys():
-            for dt in coords[date]["t"]:
-                coordinates[dt] = {}
-                coordinates[dt]["composite"] = []
-                coordinates[dt]["t"] = [dt]
-                coord = coords[date]["composite"]
-                for level in levels:
-                    for cor in coord:
-                        coordinates[dt]["composite"].append([cor[0], cor[1], level])
+            coordinates[date] = []
+            for level in levels:
+                for cor in coords[date]["composite"]:
+                    coordinates[date].append([cor[0], cor[1], level])
 
         end = time.time()
         delta = end - start
@@ -270,23 +258,26 @@ class Wkt(Encoder):
         start = time.time()
         logging.debug("Coverage creation: %s", start)  # noqa: E501
 
-        for i, t in enumerate(fields["times"]):
-            for num in fields["number"]:
+        # One MultiPointSeries coverage per (date, number): the times are the valid times (date + time) on t,
+        # ascending, one row of values per time.
+        deltas = [self._reforecast_timedelta(t) for t in fields["times"]]
+        order = sorted(range(len(deltas)), key=lambda i: deltas[i])
+        for num in fields["number"]:
+            for date in fields["dates"]:
                 val_dict = {}
-                for date in fields["dates"]:
-                    for para in fields["param"]:
-                        val_dict[para] = []
-                        for level in fields["levels"]:
-                            key = (date, level, num, para)
-                            vals = []
-                            for val in range_dict[key]:
-                                vals.append(val[i])
-                            val_dict[para].extend(vals)
-                    mm = mars_metadata.copy()
-                    mm["number"] = num
-                    # mm["Forecast date"] = date
-                    datetime = pd.Timestamp(date) + t
-                    self.add_coverage(mm, coordinates[str(datetime).split("+")[0] + "Z"], val_dict)
+                for para in fields["param"]:
+                    rows = [[] for _ in order]
+                    for level in fields["levels"]:
+                        key = (date, level, num, para)
+                        for val in range_dict[key]:
+                            for row, i in zip(rows, order):
+                                row.append(val[i])
+                    val_dict[para] = rows
+                mm = mars_metadata.copy()
+                mm["number"] = num
+                # mm["Forecast date"] = date
+                t = [self._valid_time_iso(date, deltas[i]) for i in order]
+                self.add_series_coverage(mm, t, coordinates[date], val_dict)
 
         end = time.time()
         delta = end - start
@@ -373,7 +364,12 @@ class Wkt(Encoder):
                 mm = mars_metadata.copy()
                 mm["number"] = num
                 mm["Forecast date"] = f"{date}-01T00:00:00Z"
-                self.add_coverage(mm, coordinates[date], val_dict)
+                self.add_series_coverage(
+                    mm,
+                    coordinates[date]["t"],
+                    coordinates[date]["composite"],
+                    {para: [vals] for para, vals in val_dict.items()},
+                )
 
         end = time.time()
         logging.debug("Coverage creation: %s", end)  # noqa: E501

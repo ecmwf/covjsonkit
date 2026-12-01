@@ -3,7 +3,8 @@ path in the base encoder's ``from_polytope_reforecast``.
 
 Unlike the legacy merged representation (one coverage per hdate), separate-datetime
 class=ce data has independent ``date``, ``hdate`` and ``time`` axes and produces one
-coverage per ``(reference-datetime = hdate + time, step, number)``.
+MultiPointSeries coverage per ``(reference-datetime = hdate + time, number)``, with the
+valid times (reference + step) of all its steps on ``t``.
 """
 
 import numpy as np
@@ -34,6 +35,7 @@ def test_separate_datetime_reforecast_composite_encoders(feature):
     tree = reforecast_separate_datetime_tree(POINTS, HDATES, TIMES)
     covjson = Covjsonkit().encode("CoverageCollection", feature).from_polytope_reforecast(tree)
 
+    assert covjson["domainType"] == "MultiPointSeries"
     assert len(covjson["coverages"]) == len(EXPECTED)
     for cov, (ref, vals) in zip(covjson["coverages"], EXPECTED):
         assert cov["domain"]["axes"]["t"]["values"] == [ref]
@@ -43,36 +45,34 @@ def test_separate_datetime_reforecast_composite_encoders(feature):
         ]
         # Single parameter (167 -> 2t).
         (param_name,) = cov["ranges"].keys()
+        assert cov["ranges"][param_name]["shape"] == [1, 2]
+        assert cov["ranges"][param_name]["axisNames"] == ["t", "composite"]
         assert cov["ranges"][param_name]["values"] == vals
-        # efcl coverages are delineated by their valid time (the t-axis).
+        # efcl coverages are delineated by their valid times (the t-axis); step varies along t.
         assert "Forecast date" not in cov["mars:metadata"]
-        assert cov["mars:metadata"]["step"] == 0
+        assert "step" not in cov["mars:metadata"]
         assert cov["mars:metadata"]["class"] == "ce"
         assert cov["mars:metadata"]["stream"] == "efcl"
 
 
 def test_separate_datetime_reforecast_single_point_two_steps():
-    # 2 hdates x 2 times x 2 steps = 8 coverages for a single point.
+    # 2 hdates x 2 times x 2 steps = 4 runs (hdate + time), each with both steps on t, for a single point.
     # result layout: product(hdate, step, time) -> h0s0t0, h0s0t1, h0s1t0, h0s1t1, ...
     points = [(48.0, 11.0, [1, 2, 3, 4, 5, 6, 7, 8])]
     tree = reforecast_separate_datetime_tree(points, HDATES, TIMES, step=(0, 6))
     covjson = Covjsonkit().encode("CoverageCollection", "BoundingBox").from_polytope_reforecast(tree)
 
-    assert len(covjson["coverages"]) == 8
-    # t = hdate + time + step; ordered by reference (hdate + time), then step.
+    assert len(covjson["coverages"]) == 4
+    # t = hdate + time + step; ordered by reference (hdate + time).
     seen = [
-        (c["domain"]["axes"]["t"]["values"][0], c["mars:metadata"]["step"], c["ranges"]["2t"]["values"][0])
+        (c["domain"]["axes"]["t"]["values"], c["ranges"]["2t"]["shape"], c["ranges"]["2t"]["values"])
         for c in covjson["coverages"]
     ]
     assert seen == [
-        ("2025-07-14T00:00:00Z", 0, 1.0),
-        ("2025-07-14T06:00:00Z", 6, 3.0),
-        ("2025-07-14T12:00:00Z", 0, 2.0),
-        ("2025-07-14T18:00:00Z", 6, 4.0),
-        ("2025-07-15T00:00:00Z", 0, 5.0),
-        ("2025-07-15T06:00:00Z", 6, 7.0),
-        ("2025-07-15T12:00:00Z", 0, 6.0),
-        ("2025-07-15T18:00:00Z", 6, 8.0),
+        (["2025-07-14T00:00:00Z", "2025-07-14T06:00:00Z"], [2, 1], [1.0, 3.0]),
+        (["2025-07-14T12:00:00Z", "2025-07-14T18:00:00Z"], [2, 1], [2.0, 4.0]),
+        (["2025-07-15T00:00:00Z", "2025-07-15T06:00:00Z"], [2, 1], [5.0, 7.0]),
+        (["2025-07-15T12:00:00Z", "2025-07-15T18:00:00Z"], [2, 1], [6.0, 8.0]),
     ]
 
 
@@ -95,18 +95,18 @@ def test_efas_forecast_polygon_valid_time_and_run_reference():
     seen = [
         (
             c["mars:metadata"]["Forecast date"],
-            c["mars:metadata"]["step"],
             c["domain"]["axes"]["t"]["values"],
+            next(iter(c["ranges"].values()))["shape"],
             next(iter(c["ranges"].values()))["values"],
         )
         for c in covjson["coverages"]
     ]
+    # one coverage per run, both steps on t; values row-major [t, composite]
     assert seen == [
-        ("2026-05-01T00:00:00Z", 6, ["2026-05-01T06:00:00Z"], [1.0, 5.0]),
-        ("2026-05-01T00:00:00Z", 24, ["2026-05-02T00:00:00Z"], [3.0, 7.0]),
-        ("2026-05-01T12:00:00Z", 6, ["2026-05-01T18:00:00Z"], [2.0, 6.0]),
-        ("2026-05-01T12:00:00Z", 24, ["2026-05-02T12:00:00Z"], [4.0, 8.0]),
+        ("2026-05-01T00:00:00Z", ["2026-05-01T06:00:00Z", "2026-05-02T00:00:00Z"], [2, 2], [1.0, 5.0, 3.0, 7.0]),
+        ("2026-05-01T12:00:00Z", ["2026-05-01T18:00:00Z", "2026-05-02T12:00:00Z"], [2, 2], [2.0, 6.0, 4.0, 8.0]),
     ]
     for cov in covjson["coverages"]:
-        # Raw date is folded into "Forecast date".
+        # Raw date is folded into "Forecast date"; step varies along t.
         assert "date" not in cov["mars:metadata"]
+        assert "step" not in cov["mars:metadata"]

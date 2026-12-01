@@ -9,12 +9,17 @@ from conftest import (
 
 from covjsonkit.api import Covjsonkit
 
+# Area encoders emit MultiPointSeries (one coverage per run and member, all steps on t): "step" is not in the
+# coverage metadata, it varies along the t axis.
+SERIES_REFORECAST_METADATA = {k: v for k, v in REFORECAST_METADATA_BASE.items() if k != "step"}
+
 
 class TestShapefileFromPolytope:
     def test_single_date_single_step_two_points(self):
         tree = forecast_tree([(48.0, 11.0, [264.9]), (50.0, 12.0, [265.1])])
         covjson = Covjsonkit().encode("CoverageCollection", "Shapefile").from_polytope(tree)
 
+        assert covjson["domainType"] == "MultiPointSeries"
         assert len(covjson["coverages"]) == 1
         cov = covjson["coverages"][0]
 
@@ -27,8 +32,8 @@ class TestShapefileFromPolytope:
             "2t": {
                 "type": "NdArray",
                 "dataType": "float",
-                "shape": [2],
-                "axisNames": ["2t"],
+                "shape": [1, 2],
+                "axisNames": ["t", "composite"],
                 "values": [264.9, 265.1],
             }
         }
@@ -39,7 +44,6 @@ class TestShapefileFromPolytope:
             "domain": "g",
             "expver": "0001",
             "levtype": "sfc",
-            "step": 0,
             "stream": "oper",
             "type": "fc",
             "number": 0,
@@ -69,13 +73,13 @@ class TestShapefileFromPolytopeReforecast:
             "2t": {
                 "type": "NdArray",
                 "dataType": "float",
-                "shape": [2],
-                "axisNames": ["2t"],
+                "shape": [1, 2],
+                "axisNames": ["t", "composite"],
                 "values": [264.9, 265.1],
             }
         }
 
-        assert cov["mars:metadata"] == {"Forecast date": "2025-07-14T06:00:00Z", **REFORECAST_METADATA_BASE}
+        assert cov["mars:metadata"] == {"Forecast date": "2025-07-14T06:00:00Z", **SERIES_REFORECAST_METADATA}
 
     def test_reforecast_two_hdates_two_points(self):
         points = [(48.0, 11.0, [264.9]), (50.0, 12.0, [265.1])]
@@ -98,5 +102,7 @@ class TestShapefileFromPolytopeReforecast:
                 "t": {"values": t_vals},
                 "composite": COMPOSITE_TWO_POINTS_XYZ,
             }
+            assert cov["ranges"]["2t"]["shape"] == [1, 2]
+            assert cov["ranges"]["2t"]["axisNames"] == ["t", "composite"]
             assert cov["ranges"]["2t"]["values"] == range_vals
-            assert cov["mars:metadata"] == {"Forecast date": fc_date, **REFORECAST_METADATA_BASE}
+            assert cov["mars:metadata"] == {"Forecast date": fc_date, **SERIES_REFORECAST_METADATA}

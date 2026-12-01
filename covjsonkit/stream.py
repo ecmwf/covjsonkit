@@ -33,16 +33,46 @@ MultiPoint coverages are written as the blocks arrive (memory independent of the
 from the coordinates of the current coverage when it has several levels).  PointSeries,
 VerticalProfile and Trajectory collections are small and their legacy layout is point-major across field
 groups, so their groups are buffered and written by ``end()``.
+
+MultiPointSeries (``header.domain_type == "MultiPointSeries"``, area features; experimental): one
+coverage per *coverage* rather than per group.  Each extraction group is still one (run, step, member);
+the groups of one coverage arrive consecutively and carry three more attributes:
+
+* ``coverage_key``: hashable, equal for every group of one coverage (the plan's reference datetime and
+  member, never derived from serialised metadata);
+* ``t``: the coverage's complete ordered list of valid times (so a step without a group is known);
+* ``step_index``: the position of the group's valid time in ``t``.
+
+Step indices increase within a coverage and a step with no data simply has no group; a repeated
+``(coverage_key, step_index)``, a decreasing index or a coverage key that comes back after another one
+is an error.  The coverage's domain (``t`` and the composite of the first group's points and levels) is
+written when its first group arrives; each (parameter, step) block of values is written, as float64, to
+that parameter's *spill file* (a temporary file laid out ``[n_t, n_composite]``, NaN-filled up front) at
+byte offset ``step_index * n_composite * 8``.  The ranges (axis names ``["t", "composite"]``, shape
+``[n_t, n_composite]``, NaN -> ``null``) are streamed from the spill files, in header parameter order,
+when the coverage closes: at the group end of its last planned step, otherwise when the next coverage
+starts or in :meth:`CovjsonStreamEncoder.end_iter` (``end()`` joins that, so a producer that must bound
+memory for a coverage missing its last step calls ``end_iter``).  The spill files live in one temporary
+directory per encoder (``config["spill_dir"]`` selects the parent), removed when the encoder finishes,
+on :meth:`CovjsonStreamEncoder.close`, and, whatever happens to the producer or the consumer, when the
+encoder is garbage collected (or the interpreter exits).  Later groups of a coverage must repeat the
+first group's levels and points (checked by count and checksum); their ``mars_metadata`` is not used.
 """
 
 from __future__ import annotations
 
 import json
 import math
+import os
+import tempfile
+import zlib
 from typing import Iterator
 
 import numpy as np
 import orjson
+
+#: byte layout of the spill files (one float64 per value; NaN = null or absent)
+_SPILL_DTYPE = np.dtype("<f8")
 
 __all__ = [
     "CovjsonStreamEncoder",
@@ -308,6 +338,62 @@ class _OpenCoverage:
         self.n_values = 0
 
 
+def _drop_spill(f) -> None:
+    """Close a spill file and delete it (the file may already be gone when the directory was removed)."""
+    f.close()
+    try:
+        os.unlink(f.name)
+    except FileNotFoundError:
+        pass
+
+
+class _SeriesCoverage:
+    """State of the MultiPointSeries coverage being written."""
+
+    __slots__ = (
+        "key",
+        "t",
+        "levels",
+        "n_points",
+        "n_composite",
+        "n_tuples",
+        "coords",
+        "composite_closed",
+        "spills",
+        "last_step",
+        "crc",
+        "group",
+        "step",
+        "cursors",
+        "group_crc",
+        "group_points",
+        "is_first_group",
+    )
+
+    def __init__(self, key, t, levels, n_points):
+        self.key = key
+        self.t = t
+        self.levels = levels
+        self.n_points = n_points
+        self.n_composite = n_points * max(1, len(levels))
+        self.n_tuples = 0
+        #: (lat, lon) arrays of every block of the first group, kept only when there are several levels
+        self.coords: list = []
+        self.composite_closed = False
+        #: parameter id -> open spill file, in order of first values block
+        self.spills: dict = {}
+        self.last_step = -1
+        #: [crc32(lat), crc32(lon)] of the first group's points
+        self.crc = [0, 0]
+        self.group = None
+        self.step = -1
+        #: parameter id -> next value index (in the ``[n_t, n_composite]`` layout) of the current group
+        self.cursors: dict = {}
+        self.group_crc = [0, 0]
+        self.group_points = 0
+        self.is_first_group = True
+
+
 class CovjsonStreamEncoder:
     """CoverageJSON encoder for the polytope-mars block stream (one instance per request)."""
 
@@ -323,6 +409,16 @@ class CovjsonStreamEncoder:
         self._streaming = True
         self._buffered: list = []
         self._current: _OpenCoverage | None = None
+        self._series_mode = False
+        self._series: _SeriesCoverage | None = None
+        #: keys of the MultiPointSeries coverages already written (a key must not come back)
+        self._closed_keys: set = set()
+        self._spill_parent = self.config.get("spill_dir")
+        self._spill_dir: tempfile.TemporaryDirectory | None = None
+        self._n_spills = 0
+        #: every spill file this encoder has open, whatever coverage state still refers to it, so that
+        #: :meth:`close` can release them all without relying on garbage collection
+        self._spill_handles: list = []
 
     @property
     def header(self):
@@ -345,12 +441,16 @@ class CovjsonStreamEncoder:
         #: ids of the parameters some coverage has a range for; the collection's ``parameters`` lists
         #: these, so a reader can take it as the list of what the result holds
         self._present: set = set()
-        self._streaming = header.domain_type == "MultiPoint" or (
+        self._series_mode = header.domain_type == "MultiPointSeries"
+        self._streaming = header.domain_type in ("MultiPoint", "MultiPointSeries") or (
             header.domain_type == "Trajectory" and header.time_axis == "hdate"
         )
         self._with_t = header.domain_type == "MultiPoint"
         self._buffered = []
         self._current = None
+        self.close()
+        self._series = None
+        self._closed_keys = set()
         domain = "MultiPoint" if header.domain_type in ("shapefile",) else header.domain_type
         return b'{"type": "CoverageCollection", "domainType": ' + _dumps(domain) + b', "coverages": ['
 
@@ -364,6 +464,12 @@ class CovjsonStreamEncoder:
         The fragments of a block must be consumed completely, in order, before the next block is
         encoded: the encoder's state (separators, open ranges) advances as they are produced.
         """
+        if self._series_mode:
+            if hasattr(block, "lat"):
+                return self._series_coords(block)
+            if hasattr(block, "values") and hasattr(block, "param"):
+                return self._series_values(block)
+            return self._series_group_end(block)
         if hasattr(block, "lat"):
             return self._coords(block)
         if hasattr(block, "values") and hasattr(block, "param"):
@@ -371,6 +477,23 @@ class CovjsonStreamEncoder:
         return self._group_end(block)
 
     def end(self) -> bytes:
+        """The collection's closing (the whole of it as one ``bytes``; see :meth:`end_iter`)."""
+        return b"".join(self.end_iter())
+
+    def end_iter(self) -> Iterator[bytes]:
+        """The collection's closing as fragments: buffered coverages, the last open MultiPointSeries
+        coverage's ranges (streamed from the spill files, at most ``max_fragment_bytes`` per fragment)
+        and the collection's ``referencing`` and ``parameters``.  The spill files are removed afterwards,
+        also when the consumer stops early.
+        """
+        try:
+            if self._series is not None:
+                yield from self._series_close()
+            yield self._end_tail()
+        finally:
+            self.close()
+
+    def _end_tail(self) -> bytes:
         out = []
         if not self._streaming:
             covs = self._buffered_coverages()
@@ -382,6 +505,27 @@ class CovjsonStreamEncoder:
         referencing = [{"coordinates": self._coordinates, "system": dict(_CRS)}]
         out.append(b'], "referencing": ' + _dumps(referencing) + b', "parameters": ' + _dumps(parameters) + b"}")
         return b"".join(out)
+
+    def close(self) -> None:
+        """Drop the MultiPointSeries spill files now (idempotent; also run when the encoder finishes).
+
+        Called by :meth:`end_iter`; a producer that fails before ``end`` can call it, and the temporary
+        directory is removed anyway when the encoder is garbage collected.
+        """
+        for f in self._spill_handles:
+            _drop_spill(f)
+        self._spill_handles = []
+        if self._series is not None:
+            self._series.spills = {}
+        if self._spill_dir is not None:
+            self._spill_dir.cleanup()
+            self._spill_dir = None
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *exc):
+        self.close()
 
     # -- MultiPoint: stream -------------------------------------------------------------------------------
 
@@ -480,6 +624,179 @@ class CovjsonStreamEncoder:
         yield from self._close_composite()
         yield b"]}}}" if cur.param is not None else b"}}"
         self._current = None
+
+    # -- MultiPointSeries: stream the domain, spill the values, write the ranges at close -------------------
+
+    def _spill_path(self) -> str:
+        if self._spill_dir is None:
+            self._spill_dir = tempfile.TemporaryDirectory(prefix="covjsonkit-spill-", dir=self._spill_parent)
+        self._n_spills += 1
+        return f"{self._spill_dir.name}/p{self._n_spills}.f64"
+
+    def _spill_file(self, cur: _SeriesCoverage, param):
+        """The parameter's spill file of the open coverage, created and NaN-filled on first use."""
+        f = cur.spills.get(param)
+        if f is None:
+            f = open(self._spill_path(), "w+b")
+            self._spill_handles.append(f)
+            cur.spills[param] = f
+            left = cur.n_composite * len(cur.t)
+            fill = np.full(max(1, min(left, self.max_fragment_bytes // _SPILL_DTYPE.itemsize)), np.nan, _SPILL_DTYPE)
+            while left > 0:
+                n = min(left, fill.size)
+                f.write(memoryview(fill)[:n])
+                left -= n
+        return f
+
+    def _series_attrs(self, g):
+        try:
+            return g.coverage_key, tuple(g.t), int(g.step_index)
+        except AttributeError as exc:
+            raise ValueError(f"MultiPointSeries group lacks coverage_key/t/step_index: {exc}") from None
+
+    def _series_coords(self, block) -> Iterator[bytes]:
+        g = block.group
+        cur = self._series
+        if cur is None or cur.group is not g:
+            yield from self._series_start_group(g)
+            cur = self._series
+        lat = np.ascontiguousarray(block.lat, dtype=np.float64)
+        lon = np.ascontiguousarray(block.lon, dtype=np.float64)
+        cur.group_crc[0] = zlib.crc32(lat, cur.group_crc[0])
+        cur.group_crc[1] = zlib.crc32(lon, cur.group_crc[1])
+        cur.group_points += lat.size
+        if not cur.is_first_group:
+            return
+        levels = list(g.levels) if g.levels else [0]
+        yield from self._tuples(cur, lat, lon, levels[0])
+        if len(levels) > 1:
+            cur.coords.append((lat.copy(), lon.copy()))
+
+    def _series_start_group(self, g) -> Iterator[bytes]:
+        key, t, step = self._series_attrs(g)
+        cur = self._series
+        if cur is not None and cur.group is not None:
+            raise ValueError("MultiPointSeries: coordinates of a new group before the end of the previous one")
+        if cur is None or cur.key != key:
+            if cur is not None:
+                yield from self._series_close()
+            if key in self._closed_keys:
+                raise ValueError(f"MultiPointSeries: groups of coverage {key!r} are not consecutive")
+            yield self._series_open(g, key, t)
+            cur = self._series
+        else:
+            if t != cur.t:
+                raise ValueError(f"MultiPointSeries: coverage {key!r} changes its time axis between groups")
+            if tuple(g.levels) != cur.levels or g.n_points != cur.n_points:
+                raise ValueError(f"MultiPointSeries: coverage {key!r} changes its levels or points between groups")
+            cur.is_first_group = False
+        if not 0 <= step < len(cur.t):
+            raise ValueError(f"MultiPointSeries: step_index {step} outside the {len(cur.t)} times of {key!r}")
+        if step == cur.last_step:
+            raise ValueError(f"MultiPointSeries: duplicate group for coverage {key!r}, step_index {step}")
+        if step < cur.last_step:
+            raise ValueError(f"MultiPointSeries: step_index {step} after {cur.last_step} in coverage {key!r}")
+        cur.last_step = step
+        cur.step = step
+        cur.group = g
+        cur.cursors = {}
+        cur.group_crc = [0, 0]
+        cur.group_points = 0
+
+    def _series_open(self, g, key, t) -> bytes:
+        self._series = _SeriesCoverage(key, t, tuple(g.levels), g.n_points)
+        head = (b", " if self.n_coverages else b"") + b'{"mars:metadata": ' + _dumps(g.mars_metadata)
+        head += b', "type": "Coverage", "domain": {"type": "Domain", "axes": {'
+        head += b'"t": {"values": ' + _dumps(list(t)) + b"}, "
+        head += b'"composite": {"dataType": "tuple", "coordinates": ' + _dumps(self._coordinates) + b', "values": ['
+        self.n_coverages += 1
+        return head
+
+    def _series_close_composite(self) -> Iterator[bytes]:
+        cur = self._series
+        if cur is None or cur.composite_closed:
+            return
+        cur.composite_closed = True
+        for level in cur.levels[1:]:
+            for lat, lon in cur.coords:
+                yield from self._tuples(cur, lat, lon, level)
+        cur.coords = []
+        if cur.n_tuples != cur.n_composite:
+            raise ValueError(
+                f"MultiPointSeries: coverage {cur.key!r} has {cur.n_tuples} points, expected {cur.n_composite}"
+            )
+        yield b"]}}}"
+
+    def _series_values(self, block) -> Iterator[bytes]:
+        g = block.group
+        cur = self._series
+        if cur is None or cur.group is not g:
+            raise RuntimeError("values block before the coordinates of its group")
+        self._present.add(block.param)
+        # nothing but the end of the composite reaches the document: the values wait in the spill file
+        yield from self._series_close_composite()
+        values = np.ascontiguousarray(block.values, dtype=_SPILL_DTYPE)
+        start = cur.cursors.get(block.param, cur.step * cur.n_composite)
+        if start + values.size > (cur.step + 1) * cur.n_composite:
+            raise ValueError(f"MultiPointSeries: too many values for {block.param!r} in coverage {cur.key!r}")
+        f = self._spill_file(cur, block.param)
+        f.seek(start * _SPILL_DTYPE.itemsize)
+        f.write(memoryview(values))
+        cur.cursors[block.param] = start + values.size
+
+    def _series_group_end(self, block) -> Iterator[bytes]:
+        cur = self._series
+        if cur is None or cur.group is not block.group:
+            return
+        yield from self._series_close_composite()
+        if cur.is_first_group:
+            cur.crc = cur.group_crc
+        elif cur.group_crc != cur.crc or cur.group_points != cur.n_points:
+            raise ValueError(f"MultiPointSeries: coverage {cur.key!r} changes its points between groups")
+        cur.group = None
+        if cur.step == len(cur.t) - 1:
+            yield from self._series_close()
+
+    def _series_close(self) -> Iterator[bytes]:
+        """The open coverage's ranges, streamed from the spill files; then the coverage is finished."""
+        cur = self._series
+        if cur is None:
+            return
+        yield from self._series_close_composite()
+        self._series = None
+        self._closed_keys.add(cur.key)
+        try:
+            yield b', "ranges": {'
+            order = [p.id for p in self.header.parameters if p.id in cur.spills]
+            order += [p for p in cur.spills if p not in order]
+            n_values = cur.n_composite * len(cur.t)
+            chunk = np.empty(max(1, min(n_values, self.max_fragment_bytes // (_FLOAT_CHARS + 2))), _SPILL_DTYPE)
+            for i, param in enumerate(order):
+                name = self._shortname.get(param, param)
+                head = b", " if i else b""
+                head += _dumps(name) + b': {"type": "NdArray", "dataType": "float", "shape": ['
+                head += str(len(cur.t)).encode() + b", " + str(cur.n_composite).encode()
+                head += b'], "axisNames": ["t", "composite"], "values": ['
+                yield head
+                f = cur.spills[param]
+                f.flush()
+                f.seek(0)
+                done = 0
+                while done < n_values:
+                    n = min(chunk.size, n_values - done)
+                    if f.readinto(memoryview(chunk)[:n]) != n * chunk.itemsize:
+                        raise OSError(f"spill file of {name!r} is truncated")
+                    yield (b", " if done else b"") + float_list_bytes(chunk[:n])
+                    done += n
+                _drop_spill(f)
+                yield b"]}"
+            yield b"}}"
+        finally:
+            # every handle of the coverage, including the one being serialised when this failed
+            for f in cur.spills.values():
+                _drop_spill(f)
+            self._spill_handles = [f for f in self._spill_handles if not f.closed]
+            cur.spills = {}
 
     # -- buffered domains ---------------------------------------------------------------------------------
 

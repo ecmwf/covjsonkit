@@ -4,6 +4,11 @@ from .encoder import Encoder, normalize_step_value
 
 
 class Frame(Encoder):
+    # from_polytope* emit MultiPointSeries (one coverage per run and member; the collection's domainType
+    # becomes "MultiPointSeries" when the first one is added); from_xarray and add_coverage/add_domain/
+    # add_range keep the MultiPoint layout.
+    series_coverages = True
+
     def __init__(self, type, domaintype):
         super().__init__(type, domaintype)
         self.covjson["domainType"] = "MultiPoint"
@@ -178,20 +183,8 @@ class Frame(Encoder):
                 for cor in coord:
                     coords[date]["composite"].append([cor[0], cor[1], level])
 
-        for date in combined_dict.keys():
-            for num in combined_dict[date].keys():
-                val_dict = {}
-                for step in combined_dict[date][num][self.parameters[0]].keys():
-                    val_dict[step] = {}
-                for para in combined_dict[date][num].keys():
-                    for step in combined_dict[date][num][para].keys():
-                        val_dict[step][para] = combined_dict[date][num][para][step]
-                for step in val_dict.keys():
-                    mm = mars_metadata.copy()
-                    mm["number"] = num
-                    mm["step"] = normalize_step_value(step)
-                    mm["Forecast date"] = date
-                    self.add_coverage(mm, coords[date], val_dict[step])
+        # One MultiPointSeries coverage per (date, number): the steps are the valid times on t.
+        self.add_series_coverages(combined_dict, coords, mars_metadata)
 
         return self.covjson
 
@@ -243,18 +236,24 @@ class Frame(Encoder):
                 for cor in coord:
                     coordinates[date]["composite"].append([cor[0], cor[1], level])
 
+        if not fields["dates"]:
+            raise ValueError("No year/month data was found in the result tree.")
+
+        # One MultiPointSeries coverage per number: every (year, month) is a time on t, one row each.
+        t = [coordinates[date]["t"][0] for date in fields["dates"]]
+        composite = coordinates[fields["dates"][0]]["composite"]
         for num in fields["number"]:
             val_dict = {}
             for date in fields["dates"]:
                 for para in fields["param"]:
-                    if para not in val_dict:
-                        val_dict[para] = []
+                    row = []
                     for level in fields["levels"]:
                         key = (date, level, num, para)
                         vals = range_dict.get(key, [[]])
-                        val_dict[para].extend([item for sublist in vals for item in sublist])
+                        row.extend([item for sublist in vals for item in sublist])
+                    val_dict.setdefault(para, []).append(row)
             mm = mars_metadata.copy()
             mm["number"] = num
-            self.add_coverage(mm, coordinates[fields["dates"][0]] if fields["dates"] else {}, val_dict)
+            self.add_series_coverage(mm, t, composite, val_dict)
 
         return self.covjson

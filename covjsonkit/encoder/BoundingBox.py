@@ -7,6 +7,11 @@ from .encoder import Encoder, normalize_step_value
 
 
 class BoundingBox(Encoder):
+    # from_polytope* emit MultiPointSeries (one coverage per run and member; the collection's domainType
+    # becomes "MultiPointSeries" when the first one is added); from_xarray and add_coverage/add_domain/
+    # add_range keep the MultiPoint layout.
+    series_coverages = True
+
     def __init__(self, type, domaintype):
         super().__init__(type, domaintype)
         self.covjson["domainType"] = "MultiPoint"
@@ -185,20 +190,8 @@ class BoundingBox(Encoder):
                 for cor in coord:
                     coords[date]["composite"].append([cor[0], cor[1], level])
 
-        for date in combined_dict.keys():
-            for num in combined_dict[date].keys():
-                val_dict = {}
-                for step in combined_dict[date][num][self.parameters[0]].keys():
-                    val_dict[step] = {}
-                for para in combined_dict[date][num].keys():
-                    for step in combined_dict[date][num][para].keys():
-                        val_dict[step][para] = combined_dict[date][num][para][step]
-                for step in val_dict.keys():
-                    mm = mars_metadata.copy()
-                    mm["number"] = num
-                    mm["step"] = normalize_step_value(step)
-                    mm["Forecast date"] = date
-                    self.add_coverage(mm, coords[date], val_dict[step])
+        # One MultiPointSeries coverage per (date, number): the steps are the valid times on t.
+        self.add_series_coverages(combined_dict, coords, mars_metadata)
 
         return self.covjson
 
@@ -275,7 +268,12 @@ class BoundingBox(Encoder):
                 mm = mars_metadata.copy()
                 mm["number"] = num
                 mm["Forecast date"] = f"{date}-01T00:00:00Z"
-                self.add_coverage(mm, coordinates[date], val_dict)
+                self.add_series_coverage(
+                    mm,
+                    coordinates[date]["t"],
+                    coordinates[date]["composite"],
+                    {para: [vals] for para, vals in val_dict.items()},
+                )
 
         end = time.time()
         logging.debug("Coverage creation: %s", end)
