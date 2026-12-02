@@ -15,3 +15,6 @@ top_level.txt
 *.covjson
 *.egg-info
 build
+rust/target/
+*.so
+*.pyd

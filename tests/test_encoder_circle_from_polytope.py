@@ -8,6 +8,10 @@ from conftest import (
 
 from covjsonkit.api import Covjsonkit
 
+# Area encoders emit MultiPointSeries (one coverage per run and member, all steps on t): "step" is not in the
+# coverage metadata, it varies along the t axis.
+SERIES_REFORECAST_METADATA = {k: v for k, v in REFORECAST_METADATA_BASE.items() if k != "step"}
+
 THREE_POINTS_COMPOSITE = {
     "dataType": "tuple",
     "coordinates": ["latitude", "longitude", "levelist"],
@@ -26,6 +30,7 @@ class TestCircleFromPolytope:
         tree = forecast_tree(THREE_POINTS)
         covjson = Covjsonkit().encode("CoverageCollection", "Circle").from_polytope(tree)
 
+        assert covjson["domainType"] == "MultiPointSeries"
         assert len(covjson["coverages"]) == 1
         cov = covjson["coverages"][0]
 
@@ -38,8 +43,8 @@ class TestCircleFromPolytope:
             "2t": {
                 "type": "NdArray",
                 "dataType": "float",
-                "shape": [3],
-                "axisNames": ["2t"],
+                "shape": [1, 3],
+                "axisNames": ["t", "composite"],
                 "values": [264.9, 265.5, 266.1],
             }
         }
@@ -50,7 +55,6 @@ class TestCircleFromPolytope:
             "domain": "g",
             "expver": "0001",
             "levtype": "sfc",
-            "step": 0,
             "stream": "oper",
             "type": "fc",
             "number": 0,
@@ -79,13 +83,13 @@ class TestCircleFromPolytopeReforecast:
             "2t": {
                 "type": "NdArray",
                 "dataType": "float",
-                "shape": [3],
-                "axisNames": ["2t"],
+                "shape": [1, 3],
+                "axisNames": ["t", "composite"],
                 "values": [264.9, 265.5, 266.1],
             }
         }
 
-        assert cov["mars:metadata"] == {"Forecast date": "2025-07-14T06:00:00Z", **REFORECAST_METADATA_BASE}
+        assert cov["mars:metadata"] == {"Forecast date": "2025-07-14T06:00:00Z", **SERIES_REFORECAST_METADATA}
 
     def test_reforecast_two_hdates_three_points(self):
         tree = reforecast_tree(
@@ -110,5 +114,7 @@ class TestCircleFromPolytopeReforecast:
                 "t": {"values": t_vals},
                 "composite": THREE_POINTS_COMPOSITE,
             }
+            assert cov["ranges"]["2t"]["shape"] == [1, 3]
+            assert cov["ranges"]["2t"]["axisNames"] == ["t", "composite"]
             assert cov["ranges"]["2t"]["values"] == range_vals
-            assert cov["mars:metadata"] == {"Forecast date": fc_date, **REFORECAST_METADATA_BASE}
+            assert cov["mars:metadata"] == {"Forecast date": fc_date, **SERIES_REFORECAST_METADATA}

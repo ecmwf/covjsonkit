@@ -9,12 +9,17 @@ from conftest import (
 
 from covjsonkit.api import Covjsonkit
 
+# Area encoders emit MultiPointSeries (one coverage per run and member, all steps on t): "step" is not in the
+# coverage metadata, it varies along the t axis.
+SERIES_REFORECAST_METADATA = {k: v for k, v in REFORECAST_METADATA_BASE.items() if k != "step"}
+
 
 class TestFrameFromPolytope:
     def test_single_date_single_step_two_points(self):
         tree = forecast_tree([(48.0, 11.0, [264.9]), (50.0, 12.0, [265.1])])
         covjson = Covjsonkit().encode("CoverageCollection", "Frame").from_polytope(tree)
 
+        assert covjson["domainType"] == "MultiPointSeries"
         assert len(covjson["coverages"]) == 1
         cov = covjson["coverages"][0]
 
@@ -27,8 +32,8 @@ class TestFrameFromPolytope:
             "2t": {
                 "type": "NdArray",
                 "dataType": "float",
-                "shape": [2],
-                "axisNames": ["2t"],
+                "shape": [1, 2],
+                "axisNames": ["t", "composite"],
                 "values": [264.9, 265.1],
             }
         }
@@ -39,7 +44,6 @@ class TestFrameFromPolytope:
             "domain": "g",
             "expver": "0001",
             "levtype": "sfc",
-            "step": 0,
             "stream": "oper",
             "type": "fc",
             "number": 0,
@@ -69,14 +73,14 @@ class TestFrameFromPolytopeReforecast:
             "2t": {
                 "type": "NdArray",
                 "dataType": "float",
-                "shape": [2],
-                "axisNames": ["2t"],
+                "shape": [1, 2],
+                "axisNames": ["t", "composite"],
                 "values": [264.9, 265.1],
             }
         }
 
         assert cov["mars:metadata"] == {
-            **REFORECAST_METADATA_BASE,
+            **SERIES_REFORECAST_METADATA,
             "Forecast date": "2025-07-14T06:00:00Z",
         }
 
@@ -103,6 +107,6 @@ class TestFrameFromPolytopeReforecast:
             }
             assert cov["ranges"]["2t"]["values"] == vals
             assert cov["mars:metadata"] == {
-                **REFORECAST_METADATA_BASE,
+                **SERIES_REFORECAST_METADATA,
                 "Forecast date": fc_date,
             }

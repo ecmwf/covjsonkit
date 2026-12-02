@@ -15,7 +15,7 @@ extend-ignore = ["E203"]  # matches flake8 extend-ignore (W503 is not a ruff rul
 "*/__init__.py" = ["F401", "F403"]
 
 [build-system]
-requires = ["setuptools>=61.0","setuptools-scm>=8.0"]
+requires = ["setuptools>=61.0","setuptools-scm>=8.0","setuptools-rust"]
 build-backend = "setuptools.build_meta"
 [tool.pytest.ini_options]
 markers = ["data: uses test data (deselect with '-m \"not data\"')",]
@@ -23,6 +23,7 @@ markers = ["data: uses test data (deselect with '-m \"not data\"')",]
 [project]
 name = "covjsonkit"
 version = "0.2.26"
+requires-python = ">=3.10"
 dependencies = [
     "pandas<3",
     "orjson",
@@ -40,4 +41,26 @@ geo = [
 tests = [
     "pytest",
     "polytope-python",
+]
+
+# Platform wheels with the native separator helper (rust/).  The extension uses the Python limited API
+# (pyo3 feature abi3-py310, wheel tag cp310-abi3), so one build per platform serves every CPython >= 3.10 and
+# only cp310 is built.  Based on polytope's setup (https://github.com/pypa/cibuildwheel/discussions/1814).
+# The release workflow (.github/workflows/cd.yml) runs this through ecmwf/reusable-workflows cd-pypi-binwheel.
+[tool.cibuildwheel]
+build = "cp310-*"
+skip = ["*musl*", "*-win_arm64"]  # ignore some problematic platforms
+# COVJSONKIT_RUST=1: the release wheels must contain the extension, a failed Rust build is an error here
+# instead of the silent pure-Python install of a plain `pip install`
+linux.before-all = "curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh -s -- -y --profile minimal"
+linux.environment = { PATH = "$HOME/.cargo/bin:$PATH", COVJSONKIT_RUST = "1" }
+macos.before-all = "curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh -s -- -y --profile minimal"
+macos.environment = { PATH = "$HOME/.cargo/bin:$PATH", COVJSONKIT_RUST = "1" }
+# Smoke test of every built wheel, installed in a clean environment and run outside the source tree: the
+# extension must be the backend in use, and the separator tests must pass against it.
+test-requires = ["pytest"]
+test-environment = { COVJSONKIT_REQUIRE_NATIVE = "1", COVJSONKIT_REQUIRE_INSTALLED = "1" }
+test-command = [
+    "python -c \"import covjsonkit.stream as s; assert s.SEPARATOR_BACKEND == 'rust', s.SEPARATOR_BACKEND\"",
+    "pytest --noconftest -p no:cacheprovider -q {project}/tests/test_separators.py {project}/tests/test_native_backend.py",
 ]

@@ -41,24 +41,159 @@ jobs:
       covjsonkit: ecmwf/covjsonkit@${{ github.event.pull_request.head.sha || github.sha }}
     secrets: inherit
 
-  deploy:
-    if: ${{ github.event_name == 'release' }}
-    name: Upload to Pypi
-    runs-on: ubuntu-latest
+  # The native (Rust) separator helper, built the way users get it: an installed abi3 wheel, built from the
+  # sdist so that it also checks the sdist ships the Rust sources.  The wheel is built once per OS on the
+  # oldest supported Python and installed on the oldest and the newest one below (cp310-abi3 serves both).
+  build-native-wheel:
+    name: build-native-wheel (${{ matrix.os }})
+    if: ${{ github.event_name != 'pull_request_target' }}
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest]
     steps:
-      - uses: actions/checkout@v3
-      - name: Set up Python
-        uses: actions/setup-python@v2
+      - uses: actions/checkout@v4
         with:
-          python-version: '3.8'
-      - name: Install dependencies
+          fetch-depth: 0
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.10'
+      - name: Set up Rust
+        run: rustup toolchain install stable --profile minimal
+      - name: Build the sdist, then the wheel from the sdist
+        env:
+          # a failed Rust build must fail the job here instead of silently installing the pure-Python package
+          COVJSONKIT_RUST: '1'
+        run: |
+          python -m pip install --upgrade pip build
+          python -m build --sdist --outdir sdist .
+          tar tzf sdist/*.tar.gz | grep -E '/rust/(Cargo.toml|Cargo.lock|src/lib.rs)$'
+          python -m pip wheel --no-deps --wheel-dir wheelhouse sdist/*.tar.gz
+          ls -l wheelhouse
+          ls wheelhouse/*-cp310-abi3-*.whl
+      - uses: actions/upload-artifact@v4
+        with:
+          name: native-wheel-${{ matrix.os }}
+          path: wheelhouse/*.whl
+          if-no-files-found: error
+
+  # Native-required: the suite runs against the installed wheel and fails unless the Rust backend is in use.
+  native-required:
+    name: native-required (${{ matrix.os }}, py${{ matrix.python }})
+    needs: build-native-wheel
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest]
+        # '3.x' is the newest stable CPython (setup-python resolves it); that entry only runs the native smoke
+        # subset because the test dependencies (polytope-python and its requirements) may not support the
+        # newest Python yet, which would say nothing about covjsonkit or the cp310-abi3 wheel.
+        python: ['3.10', '3.13', '3.x']
+    env:
+      COVJSONKIT_REQUIRE_NATIVE: '1'
+      COVJSONKIT_REQUIRE_INSTALLED: '1'
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: ${{ matrix.python }}
+      - uses: actions/download-artifact@v4
+        with:
+          name: native-wheel-${{ matrix.os }}
+          path: wheelhouse
+      - name: Install the wheel (no Rust toolchain needed) and the test dependencies
+        if: ${{ matrix.python != '3.x' }}
         run: |
           python -m pip install --upgrade pip
-          pip install build twine
-      - name: Build and publish
-        env:
-          TWINE_USERNAME: "__token__"
-          TWINE_PASSWORD: ${{ secrets.PYPI_API_TOKEN }}
+          python -m pip install "$(ls "$PWD"/wheelhouse/*.whl)[tests]"
+      - name: Install the wheel and pytest only (newest Python, smoke subset)
+        if: ${{ matrix.python == '3.x' }}
         run: |
-          python -m build
-          twine upload dist/*
+          python -m pip install --upgrade pip
+          python -m pip install "$(ls "$PWD"/wheelhouse/*.whl)" pytest
+      - name: The installed package, not the source tree, has the extension
+        working-directory: ${{ runner.temp }}
+        run: |
+          python - <<'EOF'
+          import covjsonkit, covjsonkit._rs as rs
+          from covjsonkit import stream
+          print(covjsonkit.__file__, rs.__file__, stream.SEPARATOR_BACKEND)
+          assert "site-packages" in covjsonkit.__file__, covjsonkit.__file__
+          assert stream.SEPARATOR_BACKEND == "rust", stream.SEPARATOR_BACKEND
+          EOF
+      # pytest runs from outside the checkout, on the tests by absolute path (conftest and the ini file resolve from
+      # there), so neither pytest nor the interpreters the tests start import the source tree: only the wheel.
+      - name: Test suite against the installed wheel
+        if: ${{ matrix.python != '3.x' }}
+        working-directory: ${{ runner.temp }}
+        run: >
+          pytest -p no:cacheprovider --rootdir "$GITHUB_WORKSPACE" -c "$GITHUB_WORKSPACE/pyproject.toml"
+          "$GITHUB_WORKSPACE/tests"
+      - name: Native smoke tests against the installed wheel (newest Python)
+        if: ${{ matrix.python == '3.x' }}
+        working-directory: ${{ runner.temp }}
+        run: >
+          pytest --noconftest -p no:cacheprovider --rootdir "$GITHUB_WORKSPACE"
+          -c "$GITHUB_WORKSPACE/pyproject.toml"
+          "$GITHUB_WORKSPACE/tests/test_separators.py" "$GITHUB_WORKSPACE/tests/test_native_backend.py"
+
+  # Fallback: no Rust toolchain at all.  The package must still install (the extension is optional) and
+  # the pure-Python backend must give the same results.
+  fallback-no-rust:
+    name: fallback-no-rust (py${{ matrix.python }})
+    if: ${{ github.event_name != 'pull_request_target' }}
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        python: ['3.10', '3.13']
+    env:
+      COVJSONKIT_REQUIRE_NATIVE: '0'
+      COVJSONKIT_REQUIRE_INSTALLED: '1'
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: ${{ matrix.python }}
+      - name: Remove the Rust toolchain from PATH
+        run: |
+          clean=""
+          IFS=: read -ra dirs <<< "$PATH"
+          for d in "${dirs[@]}"; do
+            if [ ! -e "$d/cargo" ] && [ ! -e "$d/rustc" ] && [ ! -e "$d/rustup" ]; then
+              clean="${clean:+$clean:}$d"
+            fi
+          done
+          echo "PATH=$clean" >> "$GITHUB_ENV"
+      - name: No Rust here
+        run: |
+          if command -v cargo || command -v rustc; then echo "a Rust toolchain is still on PATH"; exit 1; fi
+      - name: Install from source (non-editable)
+        run: |
+          python -m pip install --upgrade pip
+          python -m pip install ".[tests]"
+      - name: The pure-Python backend is in use
+        working-directory: ${{ runner.temp }}
+        run: |
+          python - <<'EOF'
+          import covjsonkit
+          from covjsonkit import stream
+          print(covjsonkit.__file__, stream.SEPARATOR_BACKEND)
+          assert "site-packages" in covjsonkit.__file__, covjsonkit.__file__
+          assert stream.SEPARATOR_BACKEND == "python", stream.SEPARATOR_BACKEND
+          try:
+              import covjsonkit._rs
+          except ImportError:
+              pass
+          else:
+              raise SystemExit("covjsonkit._rs was built without a Rust toolchain")
+          EOF
+      - name: Test suite (pure-Python backend), run from outside the checkout like the native job
+        working-directory: ${{ runner.temp }}
+        run: >
+          pytest -p no:cacheprovider --rootdir "$GITHUB_WORKSPACE" -c "$GITHUB_WORKSPACE/pyproject.toml"
+          "$GITHUB_WORKSPACE/tests"
+
+  # Releases are built and published by .github/workflows/cd.yml (platform wheels + sdist), on GitHub releases.

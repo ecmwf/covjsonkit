@@ -1,3 +1,6 @@
 include covjsonkit/data/ecmwf/*.json
 include covjsonkit/data/dwd/*.json
 include requirements.txt
+include rust/Cargo.toml
+include rust/Cargo.lock
+recursive-include rust/src *.rs
