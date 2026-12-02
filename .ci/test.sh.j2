@@ -1,1 +1,6 @@
 {% extends "ci-infrastructure/python-runner.sh.j2" %}
+{% block set_environment %}
+# setuptools-scm runs git on the checkout, which another user owns in the container,
+# and drops GIT_* variables, so only the global config reaches it.
+git config --global --add safe.directory "$CI_SOURCE_DIR"
+{% endblock %}
