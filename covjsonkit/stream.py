@@ -87,6 +87,27 @@ from typing import Iterator
 import numpy as np
 import orjson
 
+try:  # optional native helper (see rust/): one pass instead of two ``bytes.replace`` scans
+    if os.environ.get("COVJSONKIT_PURE_PYTHON", "").strip().lower() in {"1", "true", "yes", "on"}:
+        raise ImportError("COVJSONKIT_PURE_PYTHON is set")
+    from covjsonkit._rs import insert_separators as _rs_insert_separators
+except ImportError:
+    _rs_insert_separators = None
+
+#: Which implementation inserts the separators in the float fast paths: ``"rust"`` (the ``covjsonkit._rs``
+#: extension) or ``"python"`` (``bytes.replace``; also forced by the environment variable
+#: ``COVJSONKIT_PURE_PYTHON=1``).  The output is byte-identical.
+SEPARATOR_BACKEND = "python" if _rs_insert_separators is None else "rust"
+
+
+def _py_insert_separators(buf: bytes, bracket_suffix: bytes | None = None) -> bytes:
+    """Pure-Python ``insert_separators``: ``,`` -> ``, `` and, with a suffix, ``]`` -> ``bracket_suffix``."""
+    buf = buf.replace(b",", b", ")
+    return buf if bracket_suffix is None else buf.replace(b"]", bracket_suffix)
+
+
+_insert_separators = _py_insert_separators if _rs_insert_separators is None else _rs_insert_separators
+
 #: byte layout of the spill files (one float64 per value; NaN = null or absent)
 _SPILL_DTYPE = np.dtype("<f8")
 
@@ -94,6 +115,7 @@ __all__ = [
     "CovjsonStreamEncoder",
     "DEFAULT_MAX_FRAGMENT_BYTES",
     "DEFAULT_SPILL_MEMORY_LIMIT",
+    "SEPARATOR_BACKEND",
     "pointseries_coverages",
 ]
 
@@ -191,7 +213,7 @@ def float_list_bytes(values) -> bytes:
     arr = np.ascontiguousarray(values, dtype=np.float64)
     if not _needs_repr(arr).any():
         # fast path without one Python object per value
-        return orjson.dumps(arr, option=orjson.OPT_SERIALIZE_NUMPY)[1:-1].replace(b",", b", ")
+        return _insert_separators(orjson.dumps(arr, option=orjson.OPT_SERIALIZE_NUMPY)[1:-1])
     return b", ".join(format_floats(arr))
 
 
@@ -204,7 +226,7 @@ def composite_tuples(lat, lon, level) -> bytes:
     suffix = b", " + _dumps(level) + b"]"
     if not (_needs_repr(lat).any() or _needs_repr(lon).any()):
         pairs = orjson.dumps(np.column_stack((lat, lon)), option=orjson.OPT_SERIALIZE_NUMPY)[1:-1]
-        return pairs.replace(b",", b", ").replace(b"]", suffix)
+        return _insert_separators(pairs, suffix)
     return b", ".join([b"[" + a + b", " + o + suffix for a, o in zip(format_floats(lat), format_floats(lon))])
 
 

@@ -1,0 +1,33 @@
+name: cd
+
+# Release: platform wheels (abi3, cp310-abi3) with the native separator helper, plus the sdist and a pure-Python
+# wheel, published to PyPI from a GitHub release.  Mirrors polytope's cd.yml; the reusable workflows use the
+# repository secret PYPI_API_TOKEN (the same one the previous deploy job used) and the repository variables
+# TAG_REGEX_FOR_DEPLOYMENT / BRANCH_REGEX_FOR_DEPLOYMENT, and check that the release tag equals the version.
+#
+# Do not add other triggers (such as push or pull_request): cd-pypi-binwheel.yml uploads whenever it runs.
+on:
+  release:
+    types: [published]
+
+jobs:
+  pypi_binwheels:
+    uses: ecmwf/reusable-workflows/.github/workflows/cd-pypi-binwheel.yml@v2
+    secrets: inherit
+    with:
+      platforms: "['ubuntu-latest','macos-latest']"
+      # abi3: one CPython per platform; the wheel is tagged cp310-abi3 and serves every CPython >= 3.10
+      # (cibuildwheel settings, including the rustup setup and the wheel test, are in pyproject.toml)
+      pyversions: "['310']"
+
+  pypi_sdist_and_purepython:
+    needs: pypi_binwheels
+    uses: ecmwf/reusable-workflows/.github/workflows/cd-pypi.yml@v2
+    secrets: inherit
+    with:
+      # sdist (contains rust/) and a py3-none-any wheel for the platforms without a platform wheel; the pure
+      # wheel is built without Rust and uses the pure-Python backend
+      env_vars: |
+        {
+          "COVJSONKIT_RUST": "0"
+        }
