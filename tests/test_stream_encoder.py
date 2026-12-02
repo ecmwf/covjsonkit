@@ -20,6 +20,7 @@ from area_mps_reference import mps_from_multipoint
 
 from covjsonkit.stream import (
     DEFAULT_MAX_FRAGMENT_BYTES,
+    DEFAULT_SPILL_MEMORY_LIMIT,
     CovjsonStreamEncoder,
     composite_tuples,
     float_list_bytes,
@@ -232,7 +233,7 @@ def _mixed_fields(n, levels, seed=11):
     return fields
 
 
-@pytest.mark.parametrize("max_fragment_bytes", [64, 1024, DEFAULT_MAX_FRAGMENT_BYTES], ids=["64B", "1KiB", "8MiB"])
+@pytest.mark.parametrize("max_fragment_bytes", [64, 1024, DEFAULT_MAX_FRAGMENT_BYTES], ids=["64B", "1KiB", "default"])
 def test_fragments_join_to_the_single_fragment_bytes(max_fragment_bytes):
     levels = ("500", "850")
     lat, lon = _data(500, 8)
@@ -245,7 +246,7 @@ def test_fragments_join_to_the_single_fragment_bytes(max_fragment_bytes):
     assert joined == legacy_multipoint(BBOX, [group])
 
 
-@pytest.mark.parametrize("max_fragment_bytes", [1024, DEFAULT_MAX_FRAGMENT_BYTES], ids=["1KiB", "8MiB"])
+@pytest.mark.parametrize("max_fragment_bytes", [1024, DEFAULT_MAX_FRAGMENT_BYTES], ids=["1KiB", "default"])
 def test_no_fragment_exceeds_the_limit(max_fragment_bytes):
     lat, lon = _data(5000, 9)
     fields = {("167", None): np.linspace(200.0, 320.0, 5000)}
@@ -273,6 +274,21 @@ def test_fragment_limit_is_configurable_and_validated():
         CovjsonStreamEncoder(max_fragment_bytes=-1)
     with pytest.raises(ValueError):
         CovjsonStreamEncoder({"max_fragment_bytes": "many"})
+
+
+@pytest.mark.parametrize("bad", [0, -1, 1.5, 4096.0, True, "4096", [1]], ids=repr)
+def test_invalid_max_fragment_bytes_is_rejected_not_defaulted_or_truncated(bad):
+    """0 used to select the default silently, 1.5 was truncated, True was 1."""
+    with pytest.raises(ValueError, match="max_fragment_bytes"):
+        CovjsonStreamEncoder({"max_fragment_bytes": bad})
+    with pytest.raises(ValueError, match="max_fragment_bytes"):
+        CovjsonStreamEncoder(max_fragment_bytes=bad)
+
+
+def test_max_fragment_bytes_accepts_integers_and_none_means_unset():
+    assert CovjsonStreamEncoder({"max_fragment_bytes": np.int64(2048)}).max_fragment_bytes == 2048
+    assert CovjsonStreamEncoder({"max_fragment_bytes": None}, max_fragment_bytes=512).max_fragment_bytes == 512
+    assert CovjsonStreamEncoder({"max_fragment_bytes": 1}, max_fragment_bytes=512).max_fragment_bytes == 1
 
 
 def test_nan_is_null_and_missing_param_is_omitted():
@@ -685,7 +701,7 @@ def _spill_files(tmp_path):
 
 def test_spill_file_layout_nan_prefill_and_cleanup_per_coverage(tmp_path):
     params = PARAMS3[:2]
-    enc = CovjsonStreamEncoder({"spill_dir": str(tmp_path)})
+    enc = CovjsonStreamEncoder({"spill_dir": str(tmp_path), "spill_memory_limit": 0})
     enc.begin(_series_header(params))
     n = N_POINTS * len(LEVELS)
     blocks = area_blocks(params, missing=(0,), members=(0,))
@@ -710,7 +726,7 @@ def test_spill_file_layout_nan_prefill_and_cleanup_per_coverage(tmp_path):
 
 def test_temp_files_are_removed_after_a_normal_close(tmp_path):
     params = PARAMS3
-    enc = CovjsonStreamEncoder({"spill_dir": str(tmp_path)})
+    enc = CovjsonStreamEncoder({"spill_dir": str(tmp_path), "spill_memory_limit": 0})
     enc.begin(_series_header(params))
     for b in area_blocks(params, missing=(2,)):  # no last step: the coverage closes in end()
         list(enc.encode_iter(b))
@@ -728,7 +744,7 @@ def test_temp_files_are_removed_when_the_producer_fails(tmp_path):
         raise RuntimeError("fdb went away")
 
     def run():
-        enc = CovjsonStreamEncoder({"spill_dir": str(tmp_path)})
+        enc = CovjsonStreamEncoder({"spill_dir": str(tmp_path), "spill_memory_limit": 0})
         enc.begin(_series_header(params))
         for b in producer():
             list(enc.encode_iter(b))
@@ -740,14 +756,14 @@ def test_temp_files_are_removed_when_the_producer_fails(tmp_path):
 
 
 def test_close_removes_the_spill_files_at_once(tmp_path):
-    enc = CovjsonStreamEncoder({"spill_dir": str(tmp_path)})
+    enc = CovjsonStreamEncoder({"spill_dir": str(tmp_path), "spill_memory_limit": 0})
     enc.begin(_series_header(PARAMS3))
     for b in area_blocks(PARAMS3)[:12]:
         list(enc.encode_iter(b))
     assert _spill_files(tmp_path)
     enc.close()
     assert list(tmp_path.iterdir()) == []
-    with CovjsonStreamEncoder({"spill_dir": str(tmp_path)}) as other:
+    with CovjsonStreamEncoder({"spill_dir": str(tmp_path), "spill_memory_limit": 0}) as other:
         other.begin(_series_header(PARAMS3))
         for b in area_blocks(PARAMS3)[:12]:
             list(other.encode_iter(b))
@@ -769,7 +785,7 @@ def test_temp_files_are_removed_when_the_sink_fails(tmp_path):
                 raise BrokenPipeError("client went away")
 
     def serve(limit):
-        enc = CovjsonStreamEncoder({"spill_dir": str(tmp_path)}, max_fragment_bytes=256)
+        enc = CovjsonStreamEncoder({"spill_dir": str(tmp_path), "spill_memory_limit": 0}, max_fragment_bytes=256)
         sink = Sink(limit)
         sink.write(enc.begin(_series_header(params)))
         for b in area_blocks(params):
@@ -794,7 +810,7 @@ def test_temp_files_are_removed_when_the_output_generator_is_closed_early(tmp_pa
     params = PARAMS3
 
     def output():
-        enc = CovjsonStreamEncoder({"spill_dir": str(tmp_path)}, max_fragment_bytes=256)
+        enc = CovjsonStreamEncoder({"spill_dir": str(tmp_path), "spill_memory_limit": 0}, max_fragment_bytes=256)
         yield enc.begin(_series_header(params))
         for b in area_blocks(params):
             yield from enc.encode_iter(b)
@@ -813,7 +829,7 @@ def test_temp_files_are_removed_when_the_output_generator_is_closed_early(tmp_pa
 
 
 def test_a_new_begin_discards_the_spill_files_of_an_unfinished_run(tmp_path):
-    enc = CovjsonStreamEncoder({"spill_dir": str(tmp_path)})
+    enc = CovjsonStreamEncoder({"spill_dir": str(tmp_path), "spill_memory_limit": 0})
     enc.begin(_series_header(PARAMS3))
     for b in area_blocks(PARAMS3)[:12]:
         list(enc.encode_iter(b))
@@ -823,7 +839,7 @@ def test_a_new_begin_discards_the_spill_files_of_an_unfinished_run(tmp_path):
 
 
 def test_the_default_spill_directory_is_the_system_temp_dir_and_is_removed():
-    enc = CovjsonStreamEncoder()
+    enc = CovjsonStreamEncoder({"spill_memory_limit": 0})
     enc.begin(_series_header(PARAMS3[:1]))
     for b in area_blocks(PARAMS3[:1])[:5]:
         list(enc.encode_iter(b))
@@ -832,6 +848,281 @@ def test_the_default_spill_directory_is_the_system_temp_dir_and_is_removed():
     path = spill.name
     enc.end()
     assert not os.path.exists(path)
+
+
+# in-memory spill (spill_memory_limit)
+
+#: bytes of one parameter's values of one area coverage in the frozen stream: [n_t, n_composite] float64
+_SERIES_VALUES_BYTES = len(TIMES) * N_POINTS * len(LEVELS) * 8
+
+
+def _encode_series(params, config=None, max_fragment_bytes=None, **kwargs) -> bytes:
+    kw = {} if max_fragment_bytes is None else {"max_fragment_bytes": max_fragment_bytes}
+    enc = CovjsonStreamEncoder(config, **kw)
+    out = [enc.begin(_series_header(params))]
+    for b in area_blocks(params, **kwargs):
+        out += list(enc.encode_iter(b))
+    out += list(enc.end_iter())
+    return b"".join(out)
+
+
+@pytest.mark.parametrize("max_fragment_bytes", [None, 64, 1024], ids=["default", "64B", "1KiB"])
+@pytest.mark.parametrize("missing", [(), (0,), (2,)], ids=["all", "no-first", "no-last"])
+def test_in_memory_and_file_spills_give_identical_bytes(tmp_path, max_fragment_bytes, missing):
+    params = PARAMS3
+    on_disk = _encode_series(
+        params, {"spill_dir": str(tmp_path), "spill_memory_limit": 0}, max_fragment_bytes, missing=missing
+    )
+    in_memory = _encode_series(
+        params, {"spill_dir": str(tmp_path), "spill_memory_limit": 1 << 30}, max_fragment_bytes, missing=missing
+    )
+    assert in_memory == on_disk
+    assert json.loads(in_memory)["domainType"] == "MultiPointSeries"
+    assert list(tmp_path.iterdir()) == []
+
+
+def test_spill_memory_limit_is_configurable_and_validated():
+    assert CovjsonStreamEncoder().spill_memory_limit == DEFAULT_SPILL_MEMORY_LIMIT == 32 * 1024 * 1024
+    assert CovjsonStreamEncoder({"spill_memory_limit": 4096}).spill_memory_limit == 4096
+    assert CovjsonStreamEncoder(spill_memory_limit=4096).spill_memory_limit == 4096
+    assert CovjsonStreamEncoder({"spill_memory_limit": 0}, spill_memory_limit=4096).spill_memory_limit == 0
+    assert CovjsonStreamEncoder({"spill_memory_limit": None}, spill_memory_limit=7).spill_memory_limit == 7
+    assert CovjsonStreamEncoder({"spill_memory_limit": np.int64(8)}).spill_memory_limit == 8
+    for bad in (-1, 1.5, 1e6, 8.0, True, False, "lots", "4096", [1]):
+        with pytest.raises(ValueError, match="spill_memory_limit"):
+            CovjsonStreamEncoder(spill_memory_limit=bad)
+        with pytest.raises(ValueError, match="spill_memory_limit"):
+            CovjsonStreamEncoder({"spill_memory_limit": bad})
+
+
+@pytest.mark.parametrize(
+    "n_params, limit, on_disk",
+    [
+        (2, 2 * _SERIES_VALUES_BYTES, False),  # the whole coverage fits exactly
+        (2, 2 * _SERIES_VALUES_BYTES - 1, True),  # one byte over
+        (2, _SERIES_VALUES_BYTES, True),  # one parameter fits the limit, the coverage does not
+        (3, 3 * _SERIES_VALUES_BYTES, False),
+        (3, 2 * _SERIES_VALUES_BYTES, True),  # under the per-parameter limit... and over the coverage's
+        (2, 0, True),
+        (2, 10 * _SERIES_VALUES_BYTES, False),
+    ],
+    ids=["at-the-limit", "just-above", "per-param-fits", "3-params-fit", "3-params-over", "disabled", "far-below"],
+)
+def test_a_coverage_spills_to_files_unless_all_its_parameters_fit_the_memory_limit(tmp_path, n_params, limit, on_disk):
+    params = PARAMS3[:n_params]
+    enc = CovjsonStreamEncoder({"spill_dir": str(tmp_path), "spill_memory_limit": limit})
+    enc.begin(_series_header(params))
+    blocks = area_blocks(params, members=(0,))
+    end = next(i for i, b in enumerate(blocks) if isinstance(b, End))
+    for b in blocks[: end + 1]:
+        list(enc.encode_iter(b))
+    assert len(enc._series.spills) == n_params
+    # every parameter of the coverage has the same kind of spill
+    assert {type(f).__name__ == "_MemorySpill" for f in enc._series.spills.values()} == {not on_disk}
+    assert len(_spill_files(tmp_path)) == (n_params if on_disk else 0)
+    for b in blocks[end + 1 :]:
+        list(enc.encode_iter(b))
+    enc.end()
+    assert list(tmp_path.iterdir()) == []
+
+
+def test_the_memory_or_file_decision_is_per_coverage_and_a_stray_parameter_gets_a_file(tmp_path):
+    """The decision is taken when a coverage opens (the header's parameters); the memory held stays bounded."""
+    params = PARAMS3
+    limit = 3 * _SERIES_VALUES_BYTES
+    enc = CovjsonStreamEncoder({"spill_dir": str(tmp_path), "spill_memory_limit": limit})
+    enc.begin(_series_header(params[:2]))  # the header lists 2 parameters ...
+    blocks = area_blocks(params, members=(0,))  # ... but the producer sends 3
+    end = next(i for i, b in enumerate(blocks) if isinstance(b, End))
+    for b in blocks[: end + 1]:
+        list(enc.encode_iter(b))
+    kinds = [type(f).__name__ for f in enc._series.spills.values()]
+    assert kinds == ["_MemorySpill"] * 3  # 3 x B still fits the limit
+    enc.close()
+    enc = CovjsonStreamEncoder({"spill_dir": str(tmp_path), "spill_memory_limit": 2 * _SERIES_VALUES_BYTES})
+    enc.begin(_series_header(params[:2]))
+    for b in blocks[: end + 1]:
+        list(enc.encode_iter(b))
+    kinds = [type(f).__name__ for f in enc._series.spills.values()]
+    assert kinds == ["_MemorySpill", "_MemorySpill", "BufferedRandom"]  # the stray one would exceed the bound
+    enc.close()
+
+
+def test_in_memory_spills_are_released_with_the_coverage_and_by_close(tmp_path):
+    params = PARAMS3
+    enc = CovjsonStreamEncoder({"spill_dir": str(tmp_path)})
+    enc.begin(_series_header(params))
+    blocks = area_blocks(params, members=(0,), missing=(2,))
+    for b in blocks:
+        list(enc.encode_iter(b))
+    handles = list(enc._series.spills.values())
+    assert len(handles) == 3 and all(f.arr is not None for f in handles)
+    assert list(tmp_path.iterdir()) == []  # no file, not even a spill directory
+    list(enc.end_iter())  # the coverage without its last step closes here
+    assert all(f.closed and f.arr is None for f in handles) and enc._spill_handles == []
+    # a coverage that never closed is released by close()
+    enc.begin(_series_header(params))
+    for b in blocks:
+        list(enc.encode_iter(b))
+    handles = list(enc._series.spills.values())
+    enc.close()
+    assert all(f.closed and f.arr is None for f in handles)
+
+
+# composite cache
+
+
+def _counting_composites(monkeypatch):
+    calls = []
+    real = composite_tuples
+
+    def counting(lat, lon, level):
+        calls.append(level)
+        return real(lat, lon, level)
+
+    monkeypatch.setattr("covjsonkit.stream.composite_tuples", counting)
+    return calls
+
+
+def test_a_repeated_composite_is_reused_with_identical_bytes(monkeypatch):
+    params = PARAMS3
+    blocks = area_blocks(params)  # two members: the second coverage repeats the first one's points
+    header = _series_header(params)
+    cached_calls = _counting_composites(monkeypatch)
+    cached = encode(header, blocks)
+    assert cached_calls == list(LEVELS)  # one serialisation per level, not per coverage
+    monkeypatch.setattr("covjsonkit.stream._COMPOSITE_CACHE_BYTES", 0)
+    uncached_calls = _counting_composites(monkeypatch)
+    uncached = encode(header, blocks)
+    assert len(uncached_calls) == len(MEMBERS) * len(LEVELS)
+    assert cached == uncached
+    doc = json.loads(cached)
+    assert doc["coverages"][0]["domain"] == doc["coverages"][1]["domain"]
+
+
+def test_a_repeated_multipoint_composite_is_reused(monkeypatch):
+    lat, lon = _data(6, 10)
+    fields = {("167", None): np.arange(6, dtype=float)}
+    blocks = [b for i in range(4) for b in multipoint_blocks(fields, lat, lon, index=i, meta={"number": i})]
+    calls = _counting_composites(monkeypatch)
+    cached = encode(BBOX, blocks)
+    assert len(calls) == 1
+    monkeypatch.setattr("covjsonkit.stream._COMPOSITE_CACHE_BYTES", 0)
+    assert encode(BBOX, blocks) == cached
+
+
+def test_the_composite_cache_serves_only_bitwise_equal_slices(monkeypatch):
+    lat, lon = _data(6, 10)
+    other = lon.copy()
+    other[3] += 1e-9  # one bit pattern differs
+    fields = {("167", None): np.arange(6, dtype=float)}
+    blocks = multipoint_blocks(fields, lat, lon, index=0) + multipoint_blocks(fields, lat, other, index=1)
+    calls = _counting_composites(monkeypatch)
+    out = encode(BBOX, blocks)
+    assert len(calls) == 2
+    doc = json.loads(out)
+    assert doc["coverages"][0]["domain"] != doc["coverages"][1]["domain"]
+
+
+def test_the_composite_cache_is_bounded(monkeypatch):
+    limit = 8192  # about 7 entries of one coverage's size, with their per-entry overhead
+    monkeypatch.setattr("covjsonkit.stream._COMPOSITE_CACHE_BYTES", limit)
+    fields = {("167", None): np.arange(5, dtype=float)}
+    base_lat, lon = _data(5, 10)
+    blocks = [b for i in range(30) for b in multipoint_blocks(fields, base_lat + i, lon, index=i, meta={"number": i})]
+    enc = CovjsonStreamEncoder()
+    enc.begin(BBOX)
+    seen = []
+    out = []
+    for b in blocks:
+        out += list(enc.encode_iter(b))
+        seen.append((len(enc._composites), enc._composites.nbytes))
+    assert max(n for _, n in seen) <= limit
+    assert 0 < max(n for n, _ in seen) < 10  # entries were evicted, not all kept
+    out.append(enc.end())
+    assert len(enc._composites) == 0 and enc._composites.nbytes == 0  # released with the encoder's run
+    monkeypatch.setattr("covjsonkit.stream._COMPOSITE_CACHE_BYTES", 0)
+    assert b"".join([enc.begin(BBOX)] + [c for b in blocks for c in enc.encode_iter(b)] + [enc.end()]) == encode(
+        BBOX, blocks
+    )
+    # an entry larger than a quarter of the cache is not kept at all
+    monkeypatch.setattr("covjsonkit.stream._COMPOSITE_CACHE_BYTES", 400)
+    small = CovjsonStreamEncoder()
+    small.begin(BBOX)
+    for b in blocks[:3]:
+        list(small.encode_iter(b))
+    assert len(small._composites) == 0
+
+
+def _retained_by_singleton_composites(enc, n):
+    """tracemalloc bytes still held after ``n`` distinct one-point slices went through the cache."""
+    import tracemalloc
+
+    lon = np.zeros(1)
+    gc.collect()
+    tracemalloc.start()
+    try:
+        before = tracemalloc.get_traced_memory()[0]
+        for i in range(n):
+            enc._composite(np.array([i * 0.001]), lon, b"0", 0)
+        gc.collect()
+        return tracemalloc.get_traced_memory()[0] - before
+    finally:
+        tracemalloc.stop()
+
+
+def test_the_composite_cache_accounts_for_its_python_objects_and_bounds_its_entries(monkeypatch):
+    """Distinct tiny entries used to be retained without bound: 140k of them held ~75 MB (payload-only bound)."""
+    from covjsonkit import stream
+
+    enc = CovjsonStreamEncoder()
+    retained = _retained_by_singleton_composites(enc, 30_000)
+    cache = enc._composites
+    assert 0 < len(cache) <= stream._COMPOSITE_CACHE_ENTRIES  # the entry count bound, hit long before bytes
+    assert retained <= cache.nbytes <= stream._COMPOSITE_CACHE_BYTES  # accounted at least what is held
+    assert retained < stream._COMPOSITE_CACHE_BYTES // 8
+    enc.close()
+    assert len(cache) == 0 and cache.nbytes == 0
+
+
+def test_the_composite_cache_byte_bound_holds_for_many_small_entries(monkeypatch):
+    """With the count bound out of the way, the byte bound (payload + overhead) evicts and holds."""
+    from covjsonkit import stream
+
+    limit = 1024 * 1024
+    monkeypatch.setattr("covjsonkit.stream._COMPOSITE_CACHE_BYTES", limit)
+    monkeypatch.setattr("covjsonkit.stream._COMPOSITE_CACHE_ENTRIES", 10**9)
+    enc = CovjsonStreamEncoder()
+    retained = _retained_by_singleton_composites(enc, 20_000)
+    cache = enc._composites
+    assert 0 < len(cache) < 2000  # about limit / (overhead + payload) entries
+    assert cache.nbytes <= limit
+    assert retained <= limit + 64 * 1024  # real memory, with a small slack for allocator bookkeeping
+    assert stream._COMPOSITE_ENTRY_OVERHEAD >= 500
+
+
+def test_negative_and_positive_zero_do_not_share_a_composite_cache_entry():
+    zero = np.array([0.0, 1.0])
+    negative_zero = np.array([-0.0, 1.0])
+    fields = {("167", None): np.array([1.0, 2.0])}
+    blocks = multipoint_blocks(fields, zero, zero, index=0) + multipoint_blocks(
+        fields, negative_zero, negative_zero, index=1
+    )
+    doc = json.loads(encode(BBOX, blocks))
+    first, second = (c["domain"]["axes"]["composite"]["values"] for c in doc["coverages"])
+    assert str(first[0][0]) == "0.0" and str(second[0][0]) == "-0.0"
+    assert b"[-0.0, -0.0, 0]" in encode(BBOX, blocks)
+    # the cache itself: even a key collision must not return the other zero's bytes
+    from covjsonkit.stream import _CompositeCache
+
+    cache = _CompositeCache(1 << 20)
+    cache.put("k", zero, zero, composite_tuples(zero, zero, 0))
+    assert cache.get("k", negative_zero, negative_zero) is None
+    assert cache.get("k", zero.copy(), zero.copy()) == composite_tuples(zero, zero, 0)
+    # NaN coordinates with the same bits do hit
+    nan = np.array([np.nan, 1.0])
+    cache.put("n", nan, nan, composite_tuples(nan, nan, 0))
+    assert cache.get("n", nan.copy(), nan.copy()) == composite_tuples(nan, nan, 0)
 
 
 # oracle: the base writer
@@ -891,7 +1182,7 @@ def test_a_failure_while_serialising_a_range_leaves_no_spill_handle_open(tmp_pat
     gc_was_enabled = gc.isenabled()
     gc.disable()
     try:
-        enc = CovjsonStreamEncoder({"spill_dir": str(tmp_path)})
+        enc = CovjsonStreamEncoder({"spill_dir": str(tmp_path), "spill_memory_limit": 0})
         enc.begin(_series_header(params))
         handles: list = []
         with pytest.raises(RuntimeError, match="serialisation failed") as excinfo:
@@ -919,7 +1210,7 @@ def test_close_releases_open_spill_handles_without_the_gc(tmp_path):
     gc.disable()
     try:
         for release in ("close", "end_iter", "begin"):
-            enc = CovjsonStreamEncoder({"spill_dir": str(tmp_path)})
+            enc = CovjsonStreamEncoder({"spill_dir": str(tmp_path), "spill_memory_limit": 0})
             enc.begin(_series_header(PARAMS3))
             for b in area_blocks(PARAMS3, members=(0,))[:12]:
                 list(enc.encode_iter(b))

@@ -8,9 +8,9 @@ pieces gives exactly the bytes the legacy path produced with
 ``null``.
 
 ``encode_iter`` yields one fragment per slice of the block's arrays, each at most
-``max_fragment_bytes`` (constructor argument, default :data:`DEFAULT_MAX_FRAGMENT_BYTES` = 8 MiB), so
+``max_fragment_bytes`` (constructor argument, default :data:`DEFAULT_MAX_FRAGMENT_BYTES` = 1 MiB), so
 neither the encoder nor its consumer ever holds the text of a whole block: a whole-world O2560
-coordinates block is ~800 MB of JSON but is handed over 8 MiB at a time.  The fragments of a block must
+coordinates block is ~800 MB of JSON but is handed over 1 MiB at a time.  The fragments of a block must
 be consumed completely and in order before the next block is encoded (the encoder's state advances as
 they are produced).  ``encode(block)`` is the buffered equivalent, ``b"".join(encode_iter(block))``, kept
 for callers that want one ``bytes`` per block.  The structural fragments (a coverage's metadata and ``t``
@@ -47,22 +47,38 @@ Step indices increase within a coverage and a step with no data simply has no gr
 ``(coverage_key, step_index)``, a decreasing index or a coverage key that comes back after another one
 is an error.  The coverage's domain (``t`` and the composite of the first group's points and levels) is
 written when its first group arrives; each (parameter, step) block of values is written, as float64, to
-that parameter's *spill file* (a temporary file laid out ``[n_t, n_composite]``, NaN-filled up front) at
-byte offset ``step_index * n_composite * 8``.  The ranges (axis names ``["t", "composite"]``, shape
-``[n_t, n_composite]``, NaN -> ``null``) are streamed from the spill files, in header parameter order,
+that parameter's *spill* (laid out ``[n_t, n_composite]``, NaN-filled up front) at offset
+``step_index * n_composite * 8`` bytes.  A spill is a temporary file, or, when the values of the whole
+coverage fit ``spill_memory_limit`` (constructor argument or config entry, default
+:data:`DEFAULT_SPILL_MEMORY_LIMIT` = 32 MiB, ``0`` = always a file), a NaN-prefilled float64 array held in
+memory until the coverage closes; both give the same bytes.  The values of the whole coverage are
+``n_params * n_t * n_composite * 8`` bytes with ``n_params`` the header's parameter count (an upper bound
+on the parameters that appear).  That is decided once, when the coverage opens, so all its parameters take
+the same kind of spill and the memory held never exceeds the limit (a parameter beyond the header's count
+would break that bound, so it alone gets a file).  The ranges (axis names ``["t", "composite"]``, shape
+``[n_t, n_composite]``, NaN -> ``null``) are streamed from the spills, in header parameter order,
 when the coverage closes: at the group end of its last planned step, otherwise when the next coverage
 starts or in :meth:`CovjsonStreamEncoder.end_iter` (``end()`` joins that, so a producer that must bound
 memory for a coverage missing its last step calls ``end_iter``).  The spill files live in one temporary
-directory per encoder (``config["spill_dir"]`` selects the parent), removed when the encoder finishes,
-on :meth:`CovjsonStreamEncoder.close`, and, whatever happens to the producer or the consumer, when the
-encoder is garbage collected (or the interpreter exits).  Later groups of a coverage must repeat the
+directory per encoder (``config["spill_dir"]`` selects the parent; it holds only the spills that did not
+fit in memory), removed when the encoder finishes, on :meth:`CovjsonStreamEncoder.close`, and, whatever
+happens to the producer or the consumer, when the encoder is garbage collected (or the interpreter
+exits).  Later groups of a coverage must repeat the
 first group's levels and points (checked by count and checksum); their ``mars_metadata`` is not used.
+
+The serialised composite (the point list text) of a slice of points is cached, so a later coverage with a
+bitwise-identical slice (same float64 bytes, so ``-0.0`` and ``0.0`` differ, and same level) reuses it
+instead of formatting it again.  The cache is bounded (:data:`_COMPOSITE_CACHE_BYTES` counting each entry
+with its Python overhead, and :data:`_COMPOSITE_CACHE_ENTRIES` entries; least recently used entries leave
+first) and dropped when the encoder finishes.
 """
 
 from __future__ import annotations
 
+import collections
 import json
 import math
+import numbers
 import os
 import tempfile
 import zlib
@@ -77,11 +93,29 @@ _SPILL_DTYPE = np.dtype("<f8")
 __all__ = [
     "CovjsonStreamEncoder",
     "DEFAULT_MAX_FRAGMENT_BYTES",
+    "DEFAULT_SPILL_MEMORY_LIMIT",
     "pointseries_coverages",
 ]
 
 #: Default upper bound on the size of one fragment of :meth:`CovjsonStreamEncoder.encode_iter`.
-DEFAULT_MAX_FRAGMENT_BYTES = 8 * 1024 * 1024
+DEFAULT_MAX_FRAGMENT_BYTES = 1024 * 1024
+
+#: Default ``spill_memory_limit``: a coverage whose values for all its parameters (``n_params x n_t x
+#: n_composite x 8`` bytes, decided once when it opens) fit within this many bytes is held in memory instead
+#: of spill files (``0`` disables).
+DEFAULT_SPILL_MEMORY_LIMIT = 32 * 1024 * 1024
+
+#: Upper bound on the memory held by the composite cache of one encoder, counting each entry's payload (text
+#: and coordinate copies) plus :data:`_COMPOSITE_ENTRY_OVERHEAD`.
+_COMPOSITE_CACHE_BYTES = 64 * 1024 * 1024
+
+#: Upper bound on the number of entries of the composite cache (whatever their size).
+_COMPOSITE_CACHE_ENTRIES = 4096
+
+#: Bytes charged per cache entry on top of its payload for the Python objects around it: the key tuple and
+#: its level text, the entry tuple, two ndarray headers, the bytes header and the OrderedDict slot.  Measured
+#: (tracemalloc, 140k singleton entries: ~535 bytes each, of which ~35 payload) and rounded up.
+_COMPOSITE_ENTRY_OVERHEAD = 768
 
 #: Longest text one float64 can take (``-1.2345678901234567e-308``), used to size array slices.
 _FLOAT_CHARS = 24
@@ -101,14 +135,26 @@ def _needs_repr(arr: np.ndarray) -> np.ndarray:
         return (np.abs(arr) < 1e-4) & (arr != 0)
 
 
+def _int_setting(name: str, value) -> int:
+    """``value`` as an ``int``; floats, strings, booleans and the like are errors, not truncated or coerced."""
+    if isinstance(value, bool) or not isinstance(value, numbers.Integral):
+        raise ValueError(f"{name} must be an integer number of bytes, got {value!r}")
+    return int(value)
+
+
 def _fragment_limit(value) -> int:
     """``value`` as a positive fragment size in bytes."""
-    try:
-        limit = int(value)
-    except (TypeError, ValueError):
-        raise ValueError(f"max_fragment_bytes must be an integer number of bytes, got {value!r}") from None
+    limit = _int_setting("max_fragment_bytes", value)
     if limit <= 0:
         raise ValueError(f"max_fragment_bytes must be positive, got {limit}")
+    return limit
+
+
+def _spill_limit(value) -> int:
+    """``value`` as a non-negative spill memory limit in bytes (0: always spill to files)."""
+    limit = _int_setting("spill_memory_limit", value)
+    if limit < 0:
+        raise ValueError(f"spill_memory_limit must not be negative, got {limit}")
     return limit
 
 
@@ -338,9 +384,77 @@ class _OpenCoverage:
         self.n_values = 0
 
 
+class _MemorySpill:
+    """In-memory stand-in of a spill file: the ``[n_t, n_composite]`` values as a NaN-prefilled array."""
+
+    __slots__ = ("arr", "closed")
+
+    def __init__(self, n_values: int):
+        self.arr = np.full(n_values, np.nan, _SPILL_DTYPE)
+        self.closed = False
+
+    def close(self) -> None:
+        self.arr = None
+        self.closed = True
+
+
+class _CompositeCache:
+    """Bounded memory of serialised composites, keyed by the exact bytes of their coordinates.
+
+    An entry holds copies of the float64 ``lat``/``lon`` slices it was built from and is used only when the
+    new slices are bit-for-bit equal (compared as integers, so ``-0.0`` != ``0.0`` and NaN payloads count).
+    Least recently used entries are dropped to stay within ``max_bytes`` (payload plus
+    :data:`_COMPOSITE_ENTRY_OVERHEAD` per entry) and ``max_entries``, whichever is reached first.
+    """
+
+    def __init__(self, max_bytes: int, max_entries: int = _COMPOSITE_CACHE_ENTRIES):
+        self.max_bytes = max_bytes
+        self.max_entries = max_entries
+        self.nbytes = 0
+        self._entries: collections.OrderedDict = collections.OrderedDict()
+
+    def __len__(self) -> int:
+        return len(self._entries)
+
+    @staticmethod
+    def _size(lat: np.ndarray, lon: np.ndarray, body: bytes) -> int:
+        return len(body) + lat.nbytes + lon.nbytes + _COMPOSITE_ENTRY_OVERHEAD
+
+    def get(self, key, lat: np.ndarray, lon: np.ndarray):
+        entry = self._entries.get(key)
+        if entry is None:
+            return None
+        clat, clon, body = entry
+        if np.array_equal(clat.view(np.int64), lat.view(np.int64)) and np.array_equal(
+            clon.view(np.int64), lon.view(np.int64)
+        ):
+            self._entries.move_to_end(key)
+            return body
+        return None
+
+    def put(self, key, lat: np.ndarray, lon: np.ndarray, body: bytes) -> None:
+        size = self._size(lat, lon, body)
+        if size > self.max_bytes // 4 or self.max_entries < 1:
+            return
+        old = self._entries.pop(key, None)
+        if old is not None:
+            self.nbytes -= self._size(old[0], old[1], old[2])
+        while self._entries and (self.nbytes + size > self.max_bytes or len(self._entries) >= self.max_entries):
+            _, (a, b, body_) = self._entries.popitem(last=False)
+            self.nbytes -= self._size(a, b, body_)
+        self._entries[key] = (lat.copy(), lon.copy(), body)
+        self.nbytes += size
+
+    def clear(self) -> None:
+        self._entries.clear()
+        self.nbytes = 0
+
+
 def _drop_spill(f) -> None:
-    """Close a spill file and delete it (the file may already be gone when the directory was removed)."""
+    """Close a spill and delete its file (the file may already be gone when the directory was removed)."""
     f.close()
+    if isinstance(f, _MemorySpill):
+        return
     try:
         os.unlink(f.name)
     except FileNotFoundError:
@@ -360,6 +474,7 @@ class _SeriesCoverage:
         "coords",
         "composite_closed",
         "spills",
+        "in_memory",
         "last_step",
         "crc",
         "group",
@@ -382,6 +497,8 @@ class _SeriesCoverage:
         self.composite_closed = False
         #: parameter id -> open spill file, in order of first values block
         self.spills: dict = {}
+        #: whether the spills of the coverage are arrays rather than files (decided when it opens)
+        self.in_memory = False
         self.last_step = -1
         #: [crc32(lat), crc32(lon)] of the first group's points
         self.crc = [0, 0]
@@ -400,10 +517,23 @@ class CovjsonStreamEncoder:
     content_type = "application/prs.coverage+json"
     file_extension = "covjson"
 
-    def __init__(self, config=None, max_fragment_bytes: int = DEFAULT_MAX_FRAGMENT_BYTES):
+    def __init__(
+        self,
+        config=None,
+        max_fragment_bytes: int = DEFAULT_MAX_FRAGMENT_BYTES,
+        spill_memory_limit: int = DEFAULT_SPILL_MEMORY_LIMIT,
+    ):
         self.config = dict(config or {})
         #: upper bound on one fragment of :meth:`encode_iter` (``config["max_fragment_bytes"]`` wins)
-        self.max_fragment_bytes = _fragment_limit(self.config.get("max_fragment_bytes") or max_fragment_bytes)
+        configured_fragment = self.config.get("max_fragment_bytes")
+        self.max_fragment_bytes = _fragment_limit(
+            max_fragment_bytes if configured_fragment is None else configured_fragment
+        )
+        #: a coverage whose values (all parameters) take up to this many bytes is spilled to memory rather
+        #: than to files; 0 disables (``config["spill_memory_limit"]`` wins, also when it is 0)
+        configured = self.config.get("spill_memory_limit")
+        self.spill_memory_limit = _spill_limit(spill_memory_limit if configured is None else configured)
+        self._composites = _CompositeCache(_COMPOSITE_CACHE_BYTES, _COMPOSITE_CACHE_ENTRIES)
         self._header = None
         self.n_coverages = 0
         self._streaming = True
@@ -417,7 +547,7 @@ class CovjsonStreamEncoder:
         self._spill_dir: tempfile.TemporaryDirectory | None = None
         self._n_spills = 0
         #: every spill file this encoder has open, whatever coverage state still refers to it, so that
-        #: :meth:`close` can release them all without relying on garbage collection
+        #: :meth:`close` can release them all without relying on garbage collection (in-memory spills too)
         self._spill_handles: list = []
 
     @property
@@ -442,6 +572,7 @@ class CovjsonStreamEncoder:
         #: these, so a reader can take it as the list of what the result holds
         self._present: set = set()
         self._series_mode = header.domain_type == "MultiPointSeries"
+        self._n_params = len(header.parameters)
         self._streaming = header.domain_type in ("MultiPoint", "MultiPointSeries") or (
             header.domain_type == "Trajectory" and header.time_axis == "hdate"
         )
@@ -507,7 +638,8 @@ class CovjsonStreamEncoder:
         return b"".join(out)
 
     def close(self) -> None:
-        """Drop the MultiPointSeries spill files now (idempotent; also run when the encoder finishes).
+        """Drop the MultiPointSeries spills and the composite cache now (idempotent; also run when the
+        encoder finishes).
 
         Called by :meth:`end_iter`; a producer that fails before ``end`` can call it, and the temporary
         directory is removed anyway when the encoder is garbage collected.
@@ -515,6 +647,7 @@ class CovjsonStreamEncoder:
         for f in self._spill_handles:
             _drop_spill(f)
         self._spill_handles = []
+        self._composites.clear()
         if self._series is not None:
             self._series.spills = {}
         if self._spill_dir is not None:
@@ -551,14 +684,26 @@ class CovjsonStreamEncoder:
         """
         lat = np.asarray(lat)
         lon = np.asarray(lon)
-        item = 2 * _FLOAT_CHARS + 8 + len(_dumps(level))  # "[lat, lon, level], "
+        level_text = _dumps(level)
+        item = 2 * _FLOAT_CHARS + 8 + len(level_text)  # "[lat, lon, level], "
         for a, b in _fragment_slices(lat.size, item, self.max_fragment_bytes):
-            body = composite_tuples(lat[a:b], lon[a:b], level)
+            body = self._composite(lat[a:b], lon[a:b], level_text, level)
             if not body:
                 continue
             sep = b", " if cur.n_tuples else b""
             cur.n_tuples += b - a
             yield sep + body
+
+    def _composite(self, lat: np.ndarray, lon: np.ndarray, level_text: bytes, level) -> bytes:
+        """``composite_tuples(lat, lon, level)``, reused when these exact coordinates were serialised before."""
+        lat = np.ascontiguousarray(lat, dtype=np.float64)
+        lon = np.ascontiguousarray(lon, dtype=np.float64)
+        key = (lat.size, level_text, zlib.crc32(lon, zlib.crc32(lat)))
+        body = self._composites.get(key, lat, lon)
+        if body is None:
+            body = composite_tuples(lat, lon, level)
+            self._composites.put(key, lat, lon, body)
+        return body
 
     def _open_coverage(self, g) -> bytes:
         self._current = _OpenCoverage(g)
@@ -633,10 +778,26 @@ class CovjsonStreamEncoder:
         self._n_spills += 1
         return f"{self._spill_dir.name}/p{self._n_spills}.f64"
 
+    @staticmethod
+    def _series_param_bytes(cur: _SeriesCoverage) -> int:
+        """Bytes of one parameter's values of the coverage (``[n_t, n_composite]`` float64)."""
+        return cur.n_composite * len(cur.t) * _SPILL_DTYPE.itemsize
+
     def _spill_file(self, cur: _SeriesCoverage, param):
-        """The parameter's spill file of the open coverage, created and NaN-filled on first use."""
+        """The parameter's spill of the open coverage, created and NaN-filled on first use.
+
+        A :class:`_MemorySpill` when the coverage was found to fit ``spill_memory_limit`` as a whole when
+        it opened, otherwise a file.  A parameter beyond the header's count (a producer bug) would break
+        the bound of the memory spills, so it gets a file even in a memory coverage.
+        """
         f = cur.spills.get(param)
         if f is None:
+            n_values = cur.n_composite * len(cur.t)
+            if cur.in_memory and (len(cur.spills) + 1) * self._series_param_bytes(cur) <= self.spill_memory_limit:
+                f = _MemorySpill(n_values)
+                self._spill_handles.append(f)
+                cur.spills[param] = f
+                return f
             f = open(self._spill_path(), "w+b")
             self._spill_handles.append(f)
             cur.spills[param] = f
@@ -705,6 +866,7 @@ class CovjsonStreamEncoder:
 
     def _series_open(self, g, key, t) -> bytes:
         self._series = _SeriesCoverage(key, t, tuple(g.levels), g.n_points)
+        self._series.in_memory = self._n_params * self._series_param_bytes(self._series) <= self.spill_memory_limit
         head = (b", " if self.n_coverages else b"") + b'{"mars:metadata": ' + _dumps(g.mars_metadata)
         head += b', "type": "Coverage", "domain": {"type": "Domain", "axes": {'
         head += b'"t": {"values": ' + _dumps(list(t)) + b"}, "
@@ -740,8 +902,11 @@ class CovjsonStreamEncoder:
         if start + values.size > (cur.step + 1) * cur.n_composite:
             raise ValueError(f"MultiPointSeries: too many values for {block.param!r} in coverage {cur.key!r}")
         f = self._spill_file(cur, block.param)
-        f.seek(start * _SPILL_DTYPE.itemsize)
-        f.write(memoryview(values))
+        if isinstance(f, _MemorySpill):
+            f.arr[start : start + values.size] = values
+        else:
+            f.seek(start * _SPILL_DTYPE.itemsize)
+            f.write(memoryview(values))
         cur.cursors[block.param] = start + values.size
 
     def _series_group_end(self, block) -> Iterator[bytes]:
@@ -770,7 +935,8 @@ class CovjsonStreamEncoder:
             order = [p.id for p in self.header.parameters if p.id in cur.spills]
             order += [p for p in cur.spills if p not in order]
             n_values = cur.n_composite * len(cur.t)
-            chunk = np.empty(max(1, min(n_values, self.max_fragment_bytes // (_FLOAT_CHARS + 2))), _SPILL_DTYPE)
+            chunk_size = max(1, min(n_values, self.max_fragment_bytes // (_FLOAT_CHARS + 2)))
+            chunk = None  # read buffer of the file spills, allocated when the first one is read
             for i, param in enumerate(order):
                 name = self._shortname.get(param, param)
                 head = b", " if i else b""
@@ -779,15 +945,23 @@ class CovjsonStreamEncoder:
                 head += b'], "axisNames": ["t", "composite"], "values": ['
                 yield head
                 f = cur.spills[param]
-                f.flush()
-                f.seek(0)
                 done = 0
-                while done < n_values:
-                    n = min(chunk.size, n_values - done)
-                    if f.readinto(memoryview(chunk)[:n]) != n * chunk.itemsize:
-                        raise OSError(f"spill file of {name!r} is truncated")
-                    yield (b", " if done else b"") + float_list_bytes(chunk[:n])
-                    done += n
+                if isinstance(f, _MemorySpill):
+                    while done < n_values:
+                        n = min(chunk_size, n_values - done)
+                        yield (b", " if done else b"") + float_list_bytes(f.arr[done : done + n])
+                        done += n
+                else:
+                    if chunk is None:
+                        chunk = np.empty(chunk_size, _SPILL_DTYPE)
+                    f.flush()
+                    f.seek(0)
+                    while done < n_values:
+                        n = min(chunk.size, n_values - done)
+                        if f.readinto(memoryview(chunk)[:n]) != n * chunk.itemsize:
+                            raise OSError(f"spill file of {name!r} is truncated")
+                        yield (b", " if done else b"") + float_list_bytes(chunk[:n])
+                        done += n
                 _drop_spill(f)
                 yield b"]}"
             yield b"}}"

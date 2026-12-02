@@ -3,12 +3,13 @@
 Run it directly to measure; it prints one JSON line::
 
     python tests/stream_memory_probe.py [n_points]
-    python tests/stream_memory_probe.py [n_points] --series N_STEPS [--params P] [--levels L]
+    python tests/stream_memory_probe.py [n_points] --series N_STEPS [--params P] [--levels L] [--spill-limit B]
 
 ``--series`` streams one MultiPointSeries coverage (``P`` parameters x ``N_STEPS`` steps x ``L`` levels
 of ``n_points`` points each; the blocks are made one group at a time, inside the measured region, so
 the probe itself holds one block of values) to check that the writer's memory does not follow the
-number of steps.
+number of steps.  ``--spill-limit`` sets the encoder's ``spill_memory_limit`` (0: values wait in spill files on
+disk; default: the encoder's, values of a small coverage wait in memory).
 
 The blocks are duck-typed stand-ins for polytope-mars' ``CoordsBlock`` / ``ValuesBlock`` / ``GroupEnd``.
 The process' peak RSS is reset once the arrays are allocated (``/proc/self/clear_refs``, so the peak a
@@ -161,11 +162,14 @@ def series_blocks(n_points: int, n_steps: int, n_params: int, n_levels: int, lat
     return header, blocks()
 
 
-def measure_series(n_points: int, n_steps: int, n_params: int = 3, n_levels: int = 2) -> dict:
+def measure_series(
+    n_points: int, n_steps: int, n_params: int = 3, n_levels: int = 2, spill_memory_limit: int | None = None
+) -> dict:
     lat = np.linspace(-90.0, 90.0, n_points)
     lon = np.linspace(0.0, 359.9, n_points)
     header, blocks = series_blocks(n_points, n_steps, n_params, n_levels, lat, lon)
-    encoder = CovjsonStreamEncoder()
+    kwargs = {} if spill_memory_limit is None else {"spill_memory_limit": spill_memory_limit}
+    encoder = CovjsonStreamEncoder(**kwargs)
     gc.collect()
     peak_reset = reset_peak_rss()
     baseline = peak_rss_bytes()
@@ -190,6 +194,7 @@ def measure_series(n_points: int, n_steps: int, n_params: int = 3, n_levels: int
         "document_bytes": total,
         "largest_fragment_bytes": largest,
         "max_fragment_bytes": encoder.max_fragment_bytes,
+        "spill_memory_limit": encoder.spill_memory_limit,
         "peak_was_reset": peak_reset,
         # the probe allocates nothing big before the baseline, so the unreset peak is the encoding's too
         "peak_is_valid": True,
@@ -205,8 +210,9 @@ if __name__ == "__main__":
     parser.add_argument("--series", type=int, metavar="N_STEPS", help="stream a MultiPointSeries coverage")
     parser.add_argument("--params", type=int, default=3)
     parser.add_argument("--levels", type=int, default=2)
+    parser.add_argument("--spill-limit", type=int, default=None, help="spill_memory_limit in bytes (0: files)")
     args = parser.parse_args()
     if args.series:
-        print(json.dumps(measure_series(args.n_points, args.series, args.params, args.levels)))
+        print(json.dumps(measure_series(args.n_points, args.series, args.params, args.levels, args.spill_limit)))
     else:
         print(json.dumps(measure(args.n_points)))
