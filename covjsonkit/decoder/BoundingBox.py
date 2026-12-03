@@ -152,7 +152,7 @@ class BoundingBox(Decoder):
         geojson = {"type": "FeatureCollection", "features": features}
         return geojson
 
-    def to_xarray(self):
+    def _to_xarray_legacy(self):
         dims = ["datetimes", "number", "steps", "points"]
         dataarraydict = {}
 

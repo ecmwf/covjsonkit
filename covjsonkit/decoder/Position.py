@@ -108,7 +108,7 @@ class Position(Decoder):
         return geojson
 
     # function to convert covjson to xarray dataset
-    def to_xarray(self):
+    def _to_xarray_legacy(self):
         if not all("Forecast date" in cov.get("mars:metadata", {}) for cov in self.covjson["coverages"]):
             # Reanalysis (efcl) coverages carry only valid times on ``t``.
             return TimeSeries._to_xarray_no_forecast_date(self)

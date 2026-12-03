@@ -1,0 +1,62 @@
+{
+  "datasets": [
+    {
+      "attrs": {
+        "Forecast date": "2025-01-01T00:00:00Z",
+        "class": "od",
+        "domain": "g",
+        "expver": "0001",
+        "levtype": "pl",
+        "number": 0,
+        "stream": "oper",
+        "type": "fc"
+      },
+      "variables": {
+        "2t": {
+          "attrs": {
+            "long_name": "2t",
+            "type": "Parameter",
+            "units": "K"
+          },
+          "dims": [
+            "t",
+            "points",
+            "levelist"
+          ],
+          "dtype": "float64"
+        },
+        "latitude": {
+          "attrs": {},
+          "dims": [
+            "points"
+          ],
+          "dtype": "float64"
+        },
+        "levelist": {
+          "attrs": {},
+          "dims": [
+            "levelist"
+          ],
+          "dtype": "int64"
+        },
+        "longitude": {
+          "attrs": {},
+          "dims": [
+            "points"
+          ],
+          "dtype": "float64"
+        },
+        "t": {
+          "attrs": {},
+          "dims": [
+            "t"
+          ],
+          "dtype": "datetime64[ns]"
+        }
+      }
+    }
+  ],
+  "domainType": "MultiPointSeries",
+  "length": 1,
+  "return_type": "Dataset"
+}
