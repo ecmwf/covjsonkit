@@ -18,10 +18,14 @@ Rules (see ``.ecmwf-multi-agents/plans/xarray-refactor.md``):
   per horizontal point.
 * Valid time is the domain ``t``. Base (run) time is ``mars:metadata["Forecast date"]``, except for
   ``class=ce, stream=efcl`` where it is unknown. ``step`` is ``valid - base`` as a ``timedelta``.
+* One field per (parameter, member, level, base, valid): runs are never merged, so every field keeps its
+  base (GRIB-like). Coverages of one run that list disjoint cells are merged into one field.
 * A *collision* is two fields with the same parameter, member, level and valid time that both list
   the same (point, level) cell (a composite only claims the cells it actually lists). Known,
-  different bases: ``FieldSet.time_fallback`` is set (use ``forecast_reference_time`` + ``step``).
-  Unknown or identical bases: ``ValueError`` (suggesting ``legacy=True``).
+  different bases: ``FieldSet.time_fallback`` is set (``valid_time`` cannot be a dimension).
+  Unknown or identical bases: ``ValueError`` (suggesting ``legacy=True``). Runs with the same valid time
+  but disjoint cells are not a collision: they stay separate fields and ``build_dataset`` merges them
+  into one cell in the ``valid_time`` layout.
 
 Pure Python/numpy/pandas; earthkit is not imported.
 """
@@ -85,8 +89,9 @@ class FieldSet:
             (area features only: the label if any, else the position of the area's point set among the
             distinct sets in first-seen order; ``None`` for point features) and ``occurrence`` (int, 0
             for the first of identical horizontal points within a level).
-        time_fallback: ``True`` when valid times collide and every run has a known, different base:
-            the Dataset must use ``forecast_reference_time`` + ``step`` instead of ``valid_time``.
+        time_fallback: ``True`` when valid times collide between runs with known, different bases (they list
+            the same cells): ``valid_time`` cannot be a Dataset dimension, only ``forecast_reference_time`` +
+            ``step`` can.
         domain_type: the ``domainType`` of the collection (or of its first coverage), if any.
         grid_shape: ``(n_latitudes, n_longitudes)`` when every coverage is a ``Grid`` on the same
             ``y``/``x`` axes, else ``None``. Slots are then row-major: latitude outer, longitude inner,
@@ -424,7 +429,12 @@ def _fill_records(coverages, n_slots):
 
 
 def _resolve_collisions(records):
-    """Return ``(records, time_fallback)`` after applying the collision rules."""
+    """Return ``(records, time_fallback)`` after applying the collision rules.
+
+    Records are one per (parameter, member, level, base, valid) and are returned unchanged. A *collision* is
+    two records of one (parameter, member, level, valid) from different runs that list the same cell:
+    ``time_fallback`` is set when every such run has a known base, otherwise a ``ValueError`` is raised.
+    """
     groups = {}
     for record in records:
         parameter, member, level, _base, valid = record.key
@@ -452,28 +462,9 @@ def _resolve_collisions(records):
                 "Valid times collide between runs, but some fields have no known base time, so "
                 "forecast_reference_time + step cannot be used. " + _LEGACY_HINT
             )
-        return records, True
-
-    # No collisions. Fields of one (parameter, member, level, valid) with different bases and disjoint
-    # slots are one field; its base is then not meaningful and is dropped.
-    merged, emitted = [], set()
-    for record in records:
-        gkey = record.key[:3] + (record.key[4],)
-        group = groups[gkey]
-        if len(group) == 1:
-            merged.append(record)
-        elif gkey not in emitted:
-            emitted.add(gkey)
-            values = np.full_like(record.values, np.nan)
-            mask = np.zeros_like(record.mask)
-            for r in group:
-                values[r.mask] = r.values[r.mask]
-                mask |= r.mask
-            merged.append(
-                _Record(record.key, record.parameter, record.valid, None, record.level, record.level_type,
-                        record.member, values, mask)
-            )  # fmt: skip
-    return merged, False
+    # Records of different runs are never merged here, whether their slots overlap or not (one field per
+    # run, as for GRIB). Merging runs with disjoint slots into one valid_time cell is the Dataset's job.
+    return records, fallback
 
 
 def _parameter_info(covjson, coverages_json):

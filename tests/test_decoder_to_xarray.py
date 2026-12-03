@@ -127,10 +127,13 @@ class TestDefaultIsCanonical:
         name, decoder, _, covjson, domain_type = feature
         ds = decoder.to_xarray()
         assert isinstance(ds, xr.Dataset)
-        assert ds.sizes["valid_time"] >= 1
+        # the default is forecast_reference_time + step (valid_time is an aux coordinate, not a dimension)
+        assert {"forecast_reference_time", "step", "valid_time"} <= set(ds.coords)
+        assert "valid_time" not in ds.dims
         assert "datetime" not in ds.dims and "datetimes" not in ds.dims and "steps" not in ds.dims
         expected = build_dataset(build_fields(covjson))
         xr.testing.assert_identical(ds, expected)
+        xr.testing.assert_identical(ds, decoder.to_xarray(time_dims="forecast"))
         if name == "grid":
             assert {"latitude", "longitude"} <= set(ds.dims) and "points" not in ds.dims
         else:
@@ -161,10 +164,13 @@ class TestDefaultIsCanonical:
 
 
 class TestValues:
-    """Exact values and coordinates of the new layout, per feature, from the encoder inputs."""
+    """Exact values and coordinates of the ``valid_time`` layout, per feature, from the encoder inputs.
+
+    (The default, forecast, layout of every feature is covered by ``TestForecastDefault``.)
+    """
 
     def test_pointseries(self):
-        ds = decode(case_pointseries()).to_xarray()
+        ds = decode(case_pointseries()).to_xarray(time_dims="valid_time")
         assert dict(ds.sizes) == {"valid_time": 2, "points": 1}
         np.testing.assert_array_equal(ds["valid_time"].values, [T0, T6])
         assert ds["valid_time"].attrs["standard_name"] == "time"
@@ -174,12 +180,12 @@ class TestValues:
         assert "number" not in ds.coords and "levelist" not in ds.coords
 
     def test_position(self):
-        ds = decode(point_covjson(), "position").to_xarray()
+        ds = decode(point_covjson(), "position").to_xarray(time_dims="valid_time")
         assert dict(ds.sizes) == {"valid_time": 2, "points": 1}
         np.testing.assert_array_equal(ds["2t"].values, [[264.9], [263.8]])
 
     def test_multipointseries_members_levels(self):
-        ds = decode(case_mps_levels_members()).to_xarray()
+        ds = decode(case_mps_levels_members()).to_xarray(time_dims="valid_time")
         assert list(ds.sizes) == ["valid_time", "number", "levelist", "points"]
         assert dict(ds.sizes) == {"valid_time": 2, "number": 2, "levelist": 2, "points": 3}
         np.testing.assert_array_equal(ds["levelist"], [500, 850])
@@ -190,7 +196,7 @@ class TestValues:
         np.testing.assert_array_equal(ds["t"].sel(valid_time=T0, number=1, levelist=500), [6, 106, 206])
 
     def test_verticalprofile(self):
-        ds = decode(case_vertical_profile()).to_xarray()
+        ds = decode(case_vertical_profile()).to_xarray(time_dims="valid_time")
         assert dict(ds.sizes) == {"valid_time": 1, "levelist": 3, "points": 1}
         np.testing.assert_array_equal(ds["levelist"], [500, 850, 1000])
         np.testing.assert_array_equal(ds["t"].values[0, :, 0], [250.3, 280.2, 290.1])
@@ -198,14 +204,14 @@ class TestValues:
 
     @pytest.mark.parametrize("domain_type", [None, "circle", "frame", "polygon", "shapefile"])
     def test_area_features(self, domain_type):
-        ds = decode(area_covjson(), domain_type).to_xarray()
+        ds = decode(area_covjson(), domain_type).to_xarray(time_dims="valid_time")
         assert dict(ds.sizes) == {"valid_time": 2, "points": 2}
         np.testing.assert_array_equal(ds["latitude"], [48.0, 50.0])
         np.testing.assert_array_equal(ds["longitude"], [11.0, 13.0])
         np.testing.assert_array_equal(ds["2t"].values, [[264.9, 265.1], [263.8, 264.2]])
 
     def test_grid(self):
-        ds = decode(case_grid()).to_xarray()
+        ds = decode(case_grid()).to_xarray(time_dims="valid_time")
         assert dict(ds.sizes) == {"valid_time": 2, "latitude": 2, "longitude": 3}
         np.testing.assert_array_equal(ds["latitude"], [48.0, 50.0])
         np.testing.assert_array_equal(ds["longitude"], [11.0, 12.0, 13.0])
@@ -214,37 +220,114 @@ class TestValues:
         np.testing.assert_array_equal(ds["2t"].values[1], [[491.5, 492.5, 493.5], [511.5, 512.5, 513.5]])
 
     def test_efcl_reanalysis_uses_valid_time_only(self):
-        ds = decode(case_efcl()).to_xarray()
+        ds = decode(case_efcl()).to_xarray(time_dims="valid_time")
         assert "valid_time" in ds.dims
         assert "forecast_reference_time" not in ds.coords
+
+
+class TestForecastDefault:
+    """The default layout of every feature: ``forecast_reference_time`` + ``step``, size-1 axes squeezed."""
+
+    # feature -> the dims of the data variable (the shared test inputs are ONE run, and steps 0 and 6 h
+    # except for the vertical profile, which has a single step)
+    DIMS = {
+        "pointseries": ("step", "points"),
+        "multipointseries": ("step", "number", "levelist", "points"),
+        "position": ("step", "points"),
+        "verticalprofile": ("levelist", "points"),
+        "boundingbox": ("step", "points"),
+        "circle": ("step", "points"),
+        "frame": ("step", "points"),
+        "wkt": ("step", "points"),
+        "shapefile": ("step", "points"),
+        "grid": ("step", "latitude", "longitude"),
+    }
+
+    def test_dims_and_scalar_time_coordinates(self, feature):
+        name, decoder, _, _, _ = feature
+        ds = decoder.to_xarray()
+        (var,) = [v for v in ds.data_vars.values()]
+        assert var.dims == self.DIMS[name]
+        assert list(ds.sizes) == list(self.DIMS[name])
+        # the single run is a scalar coordinate, never a dimension
+        assert ds["forecast_reference_time"].dims == () and ds["forecast_reference_time"].values == DAY
+        steps = (
+            np.array([0], dtype="timedelta64[h]") if name == "verticalprofile" else np.array([0, 6], "timedelta64[h]")
+        )
+        np.testing.assert_array_equal(np.atleast_1d(ds["step"].values), steps.astype("timedelta64[ns]"))
+        assert ds["step"].dims == (() if name == "verticalprofile" else ("step",))
+        # valid_time is an aux coordinate over the remaining time dims
+        assert ds["valid_time"].dims == ds["step"].dims
+        np.testing.assert_array_equal(np.atleast_1d(ds["valid_time"].values), (DAY + steps).astype("datetime64[ns]"))
+
+    def test_same_values_as_the_valid_time_layout(self, feature):
+        _, decoder, _, _, _ = feature
+        default, valid = decoder.to_xarray(), decoder.to_xarray(time_dims="valid_time")
+        assert list(default.data_vars) == list(valid.data_vars)
+        for name in valid.data_vars:
+            np.testing.assert_array_equal(default[name].values.reshape(valid[name].shape), valid[name].values)
+        for coord in ("latitude", "longitude"):
+            np.testing.assert_array_equal(default[coord].values, valid[coord].values)
+        assert "valid_time" in valid.dims  # the valid_time layout is never squeezed
+
+    def test_efcl_has_no_run_time_so_the_default_is_valid_time(self):
+        ds = decode(case_efcl()).to_xarray()
+        assert "valid_time" in ds.dims and not {"forecast_reference_time", "step"} & set(ds.coords)
+        xr.testing.assert_identical(ds, decode(case_efcl()).to_xarray(time_dims="valid_time"))
+        with pytest.raises(ValueError, match="unknown"):
+            decode(case_efcl()).to_xarray(time_dims="forecast")
+
+    def test_several_runs_keep_their_dimension(self):
+        ds = decode(case_collision_fallback()).to_xarray()
+        assert list(ds.sizes) == ["forecast_reference_time", "step", "points"]
+
+    def test_field_dicts_and_fieldlist_follow_the_forecast_default(self):
+        decoder = decode(case_collision_fallback())
+        fields = decoder.to_field_dicts()
+        assert len(fields) == 4 and all("base_datetime" in f["time"] for f in fields)
+        assert {f["time"]["base_datetime"].isoformat() for f in fields} == {
+            "2025-01-01T00:00:00",
+            "2025-01-02T00:00:00",
+        }
 
 
 class TestTimeDims:
     def test_default_is_auto(self):
         decoder = decode(case_pointseries())
         xr.testing.assert_identical(decoder.to_xarray(), decoder.to_xarray(time_dims="auto"))
-        assert "valid_time" in decoder.to_xarray().dims
+        assert "step" in decoder.to_xarray().dims and "valid_time" not in decoder.to_xarray().dims
 
     def test_explicit_reference_time_and_step(self):
         ds = decode(case_pointseries()).to_xarray(time_dims=["forecast_reference_time", "step"])
-        assert list(ds.sizes)[:2] == ["forecast_reference_time", "step"]
-        assert ds["valid_time"].dims == ("forecast_reference_time", "step")
-        np.testing.assert_array_equal(ds["forecast_reference_time"].values, [DAY])
+        assert list(ds.sizes) == ["step", "points"]  # the single run is squeezed to a scalar
+        assert ds["forecast_reference_time"].dims == () and ds["forecast_reference_time"].values == DAY
+        assert ds["valid_time"].dims == ("step",)
         np.testing.assert_array_equal(ds["step"].values, np.array([0, 6], dtype="timedelta64[h]"))
-        assert ds["valid_time"].values[0, 1] == T6
+        assert ds["valid_time"].values[1] == T6
 
     def test_explicit_valid_time(self):
         ds = decode(case_pointseries()).to_xarray(time_dims=["valid_time"])
         assert ds.sizes["valid_time"] == 2
 
-    def test_auto_falls_back_on_valid_time_collisions(self):
+    def test_shorthand_strings(self):
+        decoder = decode(case_pointseries())
+        xr.testing.assert_identical(
+            decoder.to_xarray(time_dims="forecast"), decoder.to_xarray(time_dims=["forecast_reference_time", "step"])
+        )
+        xr.testing.assert_identical(
+            decoder.to_xarray(time_dims="valid_time"), decoder.to_xarray(time_dims=["valid_time"])
+        )
+        assert "valid_time" in decoder.to_xarray(time_dims="valid_time").dims
+
+    def test_auto_uses_forecast_on_valid_time_collisions(self):
         ds = decode(case_collision_fallback()).to_xarray()
         assert "forecast_reference_time" in ds.dims and "step" in ds.dims
         np.testing.assert_array_equal(ds["forecast_reference_time"].values, dt64("2025-01-01", "2025-01-02"))
 
     def test_explicit_valid_time_on_collisions_raises(self):
-        with pytest.raises(ValueError):
-            decode(case_collision_fallback()).to_xarray(time_dims=["valid_time"])
+        for time_dims in (["valid_time"], "valid_time"):
+            with pytest.raises(ValueError):
+                decode(case_collision_fallback()).to_xarray(time_dims=time_dims)
 
     def test_invalid_time_dims(self):
         with pytest.raises(ValueError, match="time_dims"):
@@ -364,7 +447,7 @@ class TestCoverageInput:
         assert decoder.covjson["type"] == "CoverageCollection"
         ds = decoder.to_xarray()
         xr.testing.assert_identical(ds, decode(collection).to_xarray())
-        assert dict(ds.sizes) == {"valid_time": 2, "points": 1}
+        assert dict(ds.sizes) == {"step": 2, "points": 1}
         assert len(decoder.to_field_dicts()) == 2
 
     def test_coverage_legacy(self):
@@ -413,4 +496,5 @@ def test_forecast_helper_covers_a_member_axis():
     points = [(48.0, 11.0, [1.0, 2.0, 3.0, 4.0]), (50.0, 12.0, [5.0, 6.0, 7.0, 8.0])]
     covjson = encode("MultiPointSeries", forecast(points, numbers=(0, 1), stream="enfo", type_="pf"))
     ds = decode(covjson).to_xarray()
-    assert dict(ds.sizes) == {"valid_time": 2, "number": 2, "points": 2}
+    assert dict(ds.sizes) == {"step": 2, "number": 2, "points": 2}
+    assert dict(decode(covjson).to_xarray(time_dims="valid_time").sizes) == {"valid_time": 2, "number": 2, "points": 2}

@@ -151,13 +151,18 @@ class Decoder(ABC):
         """Convert the CovJSON data to an ``xarray.Dataset``.
 
         By default the canonical, earthkit-compatible layout is returned (see
-        ``docs/xarray_refactor_design.md``): a time dimension (``valid_time``, or
-        ``forecast_reference_time`` + ``step``), optional ``number`` / ``levelist``
-        dimensions and a ``points`` dimension (or ``latitude`` / ``longitude`` for grids).
+        ``docs/xarray_refactor_design.md``): the time dimensions ``forecast_reference_time`` + ``step`` (as
+        earthkit-data 1.x; a size-1 one is a scalar coordinate, and ``valid_time`` is an auxiliary
+        coordinate), optional ``number`` / ``levelist`` dimensions and a ``points`` dimension (or
+        ``latitude`` / ``longitude`` for grids).
 
         Args:
-            time_dims: ``"auto"`` (default), ``["valid_time"]`` or
-                ``["forecast_reference_time", "step"]``.
+            time_dims: the time layout (earthkit-data 1.x's ``time_dims``; 0.x called it ``time_dim_mode``).
+                ``"auto"`` (default): ``forecast_reference_time`` + ``step`` when every field's run time is
+                known, else ``valid_time`` (e.g. ``class=ce, stream=efcl`` has no run time).
+                ``"forecast"`` or ``["forecast_reference_time", "step"]``: force that layout (raises if a run
+                time is unknown). ``"valid_time"`` or ``["valid_time"]``: force ``valid_time`` as the
+                only time dimension, never squeezed (raises if valid times collide between runs).
             legacy: if True, return this feature's historical layout unchanged
                 (``time_dims`` is ignored).
         """
@@ -166,7 +171,7 @@ class Decoder(ABC):
         return build_dataset(self._fieldset(), time_dims=time_dims)
 
     def to_field_dicts(self):
-        """Return the data as earthkit-data "list-of-dicts" fields (one per parameter, time, level, member)."""
+        """Return earthkit-data "list-of-dicts" fields (one per parameter, run, valid time, level, member)."""
         return self._fieldset().fields
 
     def to_fieldlist(self):

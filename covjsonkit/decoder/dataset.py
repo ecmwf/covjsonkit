@@ -3,8 +3,12 @@
 Layout (see ``docs/xarray_refactor_design.md`` §1):
 
 * one data variable per parameter (``units`` / ``long_name`` when known);
-* time: ``valid_time`` (``datetime64[ns]``, ``standard_name: time``) or, on valid-time collisions between
-  runs, ``forecast_reference_time`` + ``step`` with a 2-D auxiliary ``valid_time`` coordinate;
+* time: by default (``time_dims="auto"``) ``forecast_reference_time`` + ``step`` (earthkit-data 1.x's
+  default ``time_dims``) with an auxiliary ``valid_time`` coordinate, as long as every field's run time is
+  known; ``valid_time`` (``datetime64[ns]``, ``standard_name: time``) as the only time dimension otherwise
+  (e.g. ``class=ce, stream=efcl``) or on request. In the forecast layout a size-1 ``forecast_reference_time``
+  and/or ``step`` is squeezed to a scalar coordinate (earthkit's ``squeeze=True``); the ``valid_time`` layout
+  is never squeezed (a deliberate difference from earthkit);
 * ``number`` (members) only for ensemble data (several distinct members, a non-zero member number, or MARS
   ``type`` pf/cf): a dimension for several members, a scalar coordinate for one; none for non-ensemble data
   (the encoders write ``number: 0`` on oper/an data). ``levelist`` likewise: none for surface data, a scalar
@@ -65,14 +69,25 @@ def _timedelta64(values):
     return np.array([np.timedelta64(v, "ns") for v in values], dtype="timedelta64[ns]")
 
 
+_TIME_DIMS_HELP = (
+    "use 'auto', 'forecast', 'valid_time', ['forecast_reference_time', 'step'] (either order) or ['valid_time']"
+)
+
+
 def _resolve_time_dims(time_dims):
-    """``"auto"`` or the canonical tuple ``("valid_time",)`` / ``("forecast_reference_time", "step")``."""
+    """``"auto"`` or the canonical tuple ``("valid_time",)`` / ``("forecast_reference_time", "step")``.
+
+    Accepted: ``"auto"``, the shorthands ``"forecast"`` (= ``["forecast_reference_time", "step"]``) and
+    ``"valid_time"`` (= ``["valid_time"]``), and those two lists (the forecast pair in either order).
+    """
     if isinstance(time_dims, str):
         if time_dims == "auto":
             return "auto"
-        raise ValueError(
-            f"Invalid time_dims {time_dims!r}: use 'auto', ['valid_time'] or ['forecast_reference_time', 'step']"
-        )
+        if time_dims == "forecast":
+            return (_REF, _STEP)
+        if time_dims == _VALID:
+            return (_VALID,)
+        raise ValueError(f"Invalid time_dims {time_dims!r}: {_TIME_DIMS_HELP}")
     try:
         requested = list(time_dims)
     except TypeError:
@@ -81,9 +96,7 @@ def _resolve_time_dims(time_dims):
         return (_VALID,)
     if requested is not None and sorted(requested) == sorted([_REF, _STEP]):
         return (_REF, _STEP)
-    raise ValueError(
-        f"Invalid time_dims {time_dims!r}: use 'auto', ['valid_time'] or ['forecast_reference_time', 'step']"
-    )
+    raise ValueError(f"Invalid time_dims {time_dims!r}: {_TIME_DIMS_HELP}")
 
 
 def _json_attrs(attrs):
@@ -152,20 +165,34 @@ def build_dataset(fieldset: FieldSet, time_dims="auto") -> xr.Dataset:
 
     Args:
         fieldset: the result of :func:`covjsonkit.decoder.fields.build_fields`.
-        time_dims: ``"auto"`` (default) uses a ``valid_time`` dimension, or ``forecast_reference_time`` +
-            ``step`` (with a 2-D ``valid_time`` auxiliary coordinate) when ``fieldset.time_fallback`` is
-            set. ``["valid_time"]`` and ``["forecast_reference_time", "step"]`` force a layout.
+        time_dims: which time layout to build (earthkit-data 1.x's ``time_dims``; 0.x called it
+            ``time_dim_mode``):
+
+            * ``"auto"`` (default): ``forecast_reference_time`` + ``step`` when every field's run time is
+              known, else ``valid_time`` (e.g. ``class=ce, stream=efcl``, which has no run time);
+            * ``"forecast"`` or ``["forecast_reference_time", "step"]`` (either order): force the forecast
+              layout; raises if a run time is unknown;
+            * ``"valid_time"`` or ``["valid_time"]``: force ``valid_time`` as the only time dimension;
+              raises if valid times collide between runs.
 
     Returns:
         A Dataset with dims ``(time dims, [number], [levelist], points | latitude, longitude)``,
-        where ``number`` and ``levelist`` are dimensions only for several members / levels. With the
-        ``valid_time`` layout and known, per-valid-time uniform run times, ``forecast_reference_time`` is an
-        auxiliary coordinate on ``valid_time``.
+        where ``number`` and ``levelist`` are dimensions only for several members / levels.
+
+        In the forecast layout the time dims are ``forecast_reference_time`` and ``step`` (the EFFECTIVE step,
+        ``valid - run``, negative for an anoffset shift); one of them with a single value is squeezed to a
+        scalar coordinate (earthkit's ``squeeze=True``). ``valid_time`` is an auxiliary coordinate over the
+        remaining time dims (a scalar when both are squeezed). The product ``forecast_reference_time`` x
+        ``step`` is filled with ``NaN`` where a run has no such step (sparse runs).
+
+        In the ``valid_time`` layout the dimension is never squeezed (a deliberate difference from earthkit),
+        fields of different runs and disjoint cells share one ``valid_time`` cell, and with known runs that
+        are uniform per valid time ``forecast_reference_time`` is an auxiliary coordinate on ``valid_time``.
 
     Raises:
         ValueError: if ``time_dims`` is invalid or impossible for the data (valid times collide between
-            runs, run times are unknown for the ``forecast_reference_time`` + ``step`` layout, or the same
-            (parameter, member, level, time) occurs twice), or if only some fields have a member or level.
+            runs, run times are unknown for the forecast layout, or the same (parameter, member, level,
+            time) occurs twice), or if only some fields have a member or level.
     """
     mode = _resolve_time_dims(time_dims)
     fields = fieldset.fields
@@ -177,20 +204,30 @@ def build_dataset(fieldset: FieldSet, time_dims="auto") -> xr.Dataset:
     known_bases = all(b is not None for b in bases)
 
     if mode == "auto":
-        mode = (_REF, _STEP) if fieldset.time_fallback else (_VALID,)
+        if known_bases:
+            mode = (_REF, _STEP)
+        elif fieldset.time_fallback:
+            raise ValueError(
+                "Valid times collide between runs, but some fields have no known base time, so neither "
+                "valid_time nor forecast_reference_time + step can be used. Use to_xarray(legacy=True)."
+            )
+        else:
+            mode = (_VALID,)
     if mode == (_VALID,) and fieldset.time_fallback:
         raise ValueError(
             "Valid times collide between runs, so valid_time cannot be a dimension; "
-            "use time_dims=['forecast_reference_time', 'step']."
+            "use time_dims='forecast' (['forecast_reference_time', 'step'])."
         )
     if mode == (_REF, _STEP) and not known_bases:
         raise ValueError(
             "The run (base) time is unknown for some fields, so forecast_reference_time + step cannot be "
-            "used; use time_dims=['valid_time'] or to_xarray(legacy=True)."
+            "used; use time_dims='valid_time' (['valid_time']) or to_xarray(legacy=True)."
         )
 
     # --- time axes ---------------------------------------------------------------------------------
+    # time_values: the time DIMENSIONS; scalar_time: size-1 forecast axes squeezed to scalar coordinates.
     valids = [f["time"]["valid_datetime"] for f in fields]
+    scalar_time = {}
     if mode == (_VALID,):
         time_axes = {_VALID: sorted(set(valids))}
         position = {v: i for i, v in enumerate(time_axes[_VALID])}
@@ -200,14 +237,24 @@ def build_dataset(fieldset: FieldSet, time_dims="auto") -> xr.Dataset:
     else:
         ref_axis = sorted(set(bases))
         step_axis = sorted(set(fieldset.steps))
+        ref_values, step_values = _datetime64(ref_axis), _timedelta64(step_axis)
+        ref_dim, step_dim = len(ref_axis) > 1, len(step_axis) > 1
         ref_pos = {v: i for i, v in enumerate(ref_axis)}
         step_pos = {v: i for i, v in enumerate(step_axis)}
-        time_index = [(ref_pos[b], step_pos[s]) for b, s in zip(bases, fieldset.steps)]
-        time_values = {_REF: _datetime64(ref_axis), _STEP: _timedelta64(step_axis)}
+        time_index = []
+        for b, s in zip(bases, fieldset.steps):
+            index = (ref_pos[b],) if ref_dim else ()
+            time_index.append(index + ((step_pos[s],) if step_dim else ()))
         time_attrs = {
             _REF: {"standard_name": "forecast_reference_time"},
             _STEP: {"standard_name": "forecast_period"},
         }
+        time_values = {}
+        for name, values, is_dim in ((_REF, ref_values, ref_dim), (_STEP, step_values, step_dim)):
+            if is_dim:
+                time_values[name] = values
+            else:
+                scalar_time[name] = values[0]
 
     # --- number / levelist axes ----------------------------------------------------------------------
     member_values = sorted({f["ensemble"]["member"] for f in fields if "ensemble" in f})
@@ -245,7 +292,7 @@ def build_dataset(fieldset: FieldSet, time_dims="auto") -> xr.Dataset:
     shape += (len(members),) if number_dim else ()
     shape += (len(levels),) if level_dim else ()
     arrays = {name: np.full(shape + spatial_shape, np.nan) for name in parameters}
-    filled = set()
+    filled = {}  # (name, index) -> the bases of the fields already placed there
     for f, t_index in zip(fields, time_index):
         index = t_index
         if number_dim:
@@ -253,22 +300,39 @@ def build_dataset(fieldset: FieldSet, time_dims="auto") -> xr.Dataset:
         if level_dim:
             index += (level_pos[f["vertical"]["level"]],)
         name = f["parameter"]["variable"]
-        if (name, index) in filled:
+        values = np.asarray(f["values"], dtype=float).reshape(spatial_shape)
+        base = f["time"].get("base_datetime")
+        placed = filled.setdefault((name, index), set())
+        if not placed:
+            arrays[name][index] = values
+            placed.add(base)
+            continue
+        # Several fields for one cell: only possible in the valid_time layout, where fields of different
+        # runs with disjoint cells (build_fields found no collision) share one valid time. They are merged
+        # NaN-aware; the same run twice, or a point given twice, is a genuine duplicate.
+        current = arrays[name][index]
+        if mode != (_VALID,) or base in placed or (~np.isnan(current) & ~np.isnan(values)).any():
             raise ValueError(
                 f"Parameter {name!r} occurs more than once for the same time, member and level "
                 f"(valid time {f['time']['valid_datetime'].isoformat()}); the fields cannot be placed in one "
                 "Dataset. Use to_xarray(legacy=True) to read this data."
             )
-        filled.add((name, index))
-        arrays[name][index] = np.asarray(f["values"], dtype=float).reshape(spatial_shape)
+        placed.add(base)
+        arrays[name][index] = np.where(np.isnan(current), values, current)
 
     # --- coordinates ---------------------------------------------------------------------------------
     coords = {}
     for name, values in time_values.items():
         coords[name] = (name, values, time_attrs[name])
+    for name, value in scalar_time.items():
+        coords[name] = ((), np.asarray(value), time_attrs[name])
     if mode == (_REF, _STEP):
-        valid_grid = time_values[_REF][:, None] + time_values[_STEP][None, :]
-        coords[_VALID] = ((_REF, _STEP), valid_grid, {"standard_name": "time", "long_name": "valid_time"})
+        # the product of the FULL axes, kept over the remaining (non-squeezed) time dims only
+        valid_grid = ref_values[:, None] + step_values[None, :]
+        valid_grid = valid_grid[:, 0] if not step_dim else valid_grid
+        valid_grid = np.asarray(valid_grid[0] if not ref_dim else valid_grid)
+        valid_dims = tuple(name for name in (_REF, _STEP) if name in time_values)
+        coords[_VALID] = (valid_dims, valid_grid, {"standard_name": "time", "long_name": "valid_time"})
     elif known_bases:
         run_of = {}
         uniform = True

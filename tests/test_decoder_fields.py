@@ -512,9 +512,9 @@ class TestCompositeVerticalSeparation:
     def test_sparse_fragments_with_different_bases_collide_only_on_shared_cells(self):
         a = self.sparse([(0, 850)], [1.0], {"Forecast date": "2025-01-01T00:00:00Z"})
         b = self.sparse([(1, 850)], [2.0], {"Forecast date": "2024-12-31T00:00:00Z"})
-        assert (
-            build_fields(collection([a, b], "MultiPointSeries")).time_fallback is False
-        )  # disjoint cells: one merged field
+        fs = build_fields(collection([a, b], "MultiPointSeries"))
+        assert fs.time_fallback is False  # disjoint cells: no collision, but one field per run (base kept)
+        assert [f["time"]["base_datetime"] for f in fs.fields] == [dt("2025-01-01T00:00:00"), dt("2024-12-31T00:00:00")]
         c = self.sparse([(0, 850)], [3.0], {"Forecast date": "2024-12-31T00:00:00Z"})
         assert build_fields(collection([a, c], "MultiPointSeries")).time_fallback is True  # same cell, different runs
 
@@ -806,7 +806,7 @@ class TestCollisions:
             build_fields(doc)
 
     def test_same_valid_time_different_runs_with_disjoint_points_is_not_a_collision(self):
-        """Hand-written: the runs cover different points, so valid_time stays usable (base dropped)."""
+        """Hand-written: the runs cover different points, so no collision: one field per run, base kept."""
         t = "2025-01-02T00:00:00Z"
         a = hand_cov(
             {**META, "Forecast date": "2025-01-01T00:00:00Z"},
@@ -821,11 +821,41 @@ class TestCollisions:
             ranges={"2t": ndarray([2.0], [], [])},
         )
         fs = build_fields(collection([a, b], domain_type="MultiPointSeries"))
+        assert_schema(fs)
         assert fs.time_fallback is False
         assert_slots(fs, [48.0, 50.0], [11.0, 12.0])
-        (field,) = fs.fields
-        assert_values(field, [1.0, 2.0])
-        assert "base_datetime" not in field["time"] and fs.steps == [None]
+        # runs are never merged (as GRIB fields are not): each keeps its base and its effective step
+        assert len(fs.fields) == 2
+        field_a, field_b = fs.fields
+        assert field_a["time"] == {
+            "valid_datetime": dt("2025-01-02T00:00:00"),
+            "base_datetime": dt("2025-01-01T00:00:00"),
+        }
+        assert field_b["time"] == {
+            "valid_datetime": dt("2025-01-02T00:00:00"),
+            "base_datetime": dt("2025-01-02T00:00:00"),
+        }
+        assert fs.steps == [timedelta(hours=24), timedelta(0)]
+        assert_values(field_a, [1.0, NAN])
+        assert_values(field_b, [NAN, 2.0])
+
+    def test_known_and_unknown_runs_without_a_collision_stay_separate_fields(self):
+        """Hand-written: a run with a base and an efcl run (no base) on different points: not a collision."""
+        t = "2025-01-02T00:00:00Z"
+        known = hand_cov(META, [t], composite=(["x", "y"], [[11.0, 48.0]]), ranges={"2t": ndarray([1.0], [], [])})
+        unknown = hand_cov(
+            {**META, "class": "ce", "stream": "efcl"},
+            [t],
+            composite=(["x", "y"], [[12.0, 50.0]]),
+            ranges={"2t": ndarray([2.0], [], [])},
+        )
+        fs = build_fields(collection([known, unknown], domain_type="MultiPointSeries"))
+        assert fs.time_fallback is False
+        assert len(fs.fields) == 2
+        assert [f["time"].get("base_datetime") for f in fs.fields] == [dt("2025-01-01T00:00:00"), None]
+        assert fs.steps == [timedelta(hours=24), None]
+        assert_values(fs.fields[0], [1.0, NAN])
+        assert_values(fs.fields[1], [NAN, 2.0])
 
     def test_labelled_points_of_one_run_merge_into_one_field(self):
         """Hand-written labels: one coverage per labelled point is NOT a collision."""
