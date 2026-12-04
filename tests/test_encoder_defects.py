@@ -4,7 +4,7 @@ import json
 
 import numpy as np
 import pytest
-from conftest import chain, forecast_tree, node
+from conftest import chain, forecast_tree, month_tree, node
 
 from covjsonkit.api import Covjsonkit
 
@@ -92,3 +92,17 @@ def test_monthly_profile_respects_level_outer_compression():
     ]
     for coverage in result["coverages"]:
         assert coverage["mars:metadata"]["Forecast date"] == coverage["domain"]["axes"]["t"]["values"][0]
+
+
+def test_monthly_trajectory_has_one_coverage_with_all_instants():
+    tree = month_tree([(48.0, 11.0, [1.0, 2.0, 3.0, 4.0])], years=(2020, 2021), months=(1, 2))
+    result = Covjsonkit().encode("CoverageCollection", "Path").from_polytope_month(tree)
+    assert len(result["coverages"]) == 1
+    coverage = result["coverages"][0]
+    assert coverage["domain"]["axes"]["composite"]["values"] == [
+        ["2020-01-01T00:00:00Z", 11.0, 48.0],
+        ["2020-02-01T00:00:00Z", 11.0, 48.0],
+        ["2021-01-01T00:00:00Z", 11.0, 48.0],
+        ["2021-02-01T00:00:00Z", 11.0, 48.0],
+    ]
+    assert coverage["ranges"]["2t"]["values"] == [1.0, 2.0, 3.0, 4.0]
