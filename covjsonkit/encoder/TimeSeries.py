@@ -796,7 +796,9 @@ class TimeSeries(Encoder):
                 cell_series = {cell: series_of(coverages[members[cell]]) for cell in present}
                 slots = sorted({slot for times, _values in cell_series.values() for slot in self._time_slots(times)})
                 t_values = [stamp for stamp, _occurrence in slots]
-                parameters = [para for para in param_order if any(para in values for _times, values in cell_series.values())]
+                parameters = [
+                    para for para in param_order if any(para in values for _times, values in cell_series.values())
+                ]
                 per_cell = []
                 for cell in cells:
                     times, values = cell_series.get(cell, ([], {}))
