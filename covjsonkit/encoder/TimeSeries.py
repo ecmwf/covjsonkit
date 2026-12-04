@@ -586,6 +586,8 @@ class TimeSeries(Encoder):
 
         def emit(full_path, flat_result):
             nonlocal forecast_result
+            if not len(flat_result):
+                return
             axis_names = [name for name, _ in full_path]
             axis_values = [values for _, values in full_path]
             for idx, combo in enumerate(itertools.product(*axis_values)):
@@ -701,7 +703,7 @@ class TimeSeries(Encoder):
         recurse(result, [])
 
         if not coverages:
-            raise ValueError("No data was returned.")
+            return self._finalize_collection()
 
         for para in param_order:
             self.add_parameter(para)

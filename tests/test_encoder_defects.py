@@ -4,7 +4,7 @@ import json
 
 import numpy as np
 import pytest
-from conftest import chain, forecast_tree, month_tree, node
+from conftest import chain, forecast_tree, month_tree, node, reforecast_separate_datetime_tree
 
 from covjsonkit.api import Covjsonkit
 
@@ -112,5 +112,20 @@ def test_monthly_trajectory_has_one_coverage_with_all_instants():
 def test_empty_collection_declares_no_parameters():
     tree = forecast_tree([(48.0, 11.0, [None])], point_factory=field_point)
     result = Covjsonkit().encode("CoverageCollection", "BoundingBox").from_polytope(tree)
+    assert result["coverages"] == []
+    assert result["parameters"] == {}
+
+
+@pytest.mark.parametrize(
+    "feature", ["BoundingBox", "Circle", "Frame", "Polygon", "Position", "VerticalProfile", "PointSeries", "Path"]
+)
+def test_all_missing_reforecast_is_empty_collection(feature):
+    tree = reforecast_separate_datetime_tree(
+        [(48.0, 11.0, [None])],
+        (np.datetime64("2025-01-01"),),
+        (np.timedelta64(0, "h"),),
+        point_factory=field_point,
+    )
+    result = Covjsonkit().encode("CoverageCollection", feature).from_polytope_reforecast(tree)
     assert result["coverages"] == []
     assert result["parameters"] == {}

@@ -1262,6 +1262,8 @@ class Encoder(ABC):
         records = []
 
         def emit(full_path, flat_result):
+            if not len(flat_result):
+                return
             axis_names = [name for name, _ in full_path]
             axis_values = [values for _, values in full_path]
             for idx, combo in enumerate(itertools.product(*axis_values)):
@@ -1356,9 +1358,6 @@ class Encoder(ABC):
                 param_order.append(para)
             entry = (valid, float(rec["latitude"]), float(rec["longitude"]), level)
             coverages[key]["entries"].setdefault(entry, {})[para] = float(rec["__value__"])
-
-        if not coverages:
-            raise ValueError("No data was returned.")
 
         ordered = [coverages[key] for key in sorted(coverages, key=lambda k: k)]
         return ordered, param_order
