@@ -25,10 +25,17 @@ def header(kind):
 
 def blocks():
     g = NS(
-        index=0, path={}, t=("2024-01-01T00:00:00Z",), params=("1",),
-        levels=(500, 850), n_points=2, mars_metadata={"number": 1},
-        series_key=("run", 1), coverage_key=("run", 1),
-        series_times=("2024-01-01T00:00:00Z", "2024-01-01T06:00:00Z"), time_index=0,
+        index=0,
+        path={},
+        t=("2024-01-01T00:00:00Z",),
+        params=("1",),
+        levels=(500, 850),
+        n_points=2,
+        mars_metadata={"number": 1},
+        series_key=("run", 1),
+        coverage_key=("run", 1),
+        series_times=("2024-01-01T00:00:00Z", "2024-01-01T06:00:00Z"),
+        time_index=0,
     )
     return [
         NS(group=g, lat=np.array([40.0, 50.0]), lon=np.array([10.0, 20.0]), tag_ids=np.array([0, 1])),
@@ -61,7 +68,10 @@ def test_point_area_point_reuse_preserves_route_and_composite_order():
             assert len(covs) == 1
             cov = covs[0]
             assert cov["domain"]["axes"]["composite"]["values"] == [
-                [10.0, 40.0, 500], [10.0, 40.0, 850], [20.0, 50.0, 500], [20.0, 50.0, 850],
+                [10.0, 40.0, 500],
+                [10.0, 40.0, 850],
+                [20.0, 50.0, 500],
+                [20.0, 50.0, 850],
             ]
             assert cov["mars:pointCompositeIndices"] == [[0, 1], [2, 3]]
             assert cov["ranges"]["p"]["values"] == [1.0, 3.0, 2.0, 4.0]

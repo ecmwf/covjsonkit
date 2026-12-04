@@ -38,8 +38,19 @@ conservative retained-array/output model. Unset or None means no limit, as in le
 an RSS or producer whole-tree extraction limit; the high-water estimate is collected in either case.
 ``point_buffer_estimated_bytes_max`` reports its high-water estimate; ``close()`` releases arrays.
 
-Protocol: ``begin(header)`` must be called first (it resets the encoder), then the blocks, then ``end()``;
-without ``end()`` the document is not valid JSON.  Errors: ``RuntimeError`` when ``end()`` is called
+Spec area MPS is selected only by ``header.extra["series_kind"] == "area"``, not by
+the shared domain type. ``stream_area`` writes level-major composites and partitions
+compact polygon tags in run/member/polygon order. It spills one run/member union
+through a globally capped value buffer (``spill_memory_limit``, default zero/disk-only),
+never a point buffer or request-wide polygon spool. Producers supply ``coverage_key``,
+``series_times`` and ``time_index`` separately from point ``series_key``. Area groups
+currently carry one whole horizontal coordinates block, validated against ``n_points``.
+Use ``end_iter()`` to finalize large areas in fragments, and own ``close()`` in a
+``finally`` block: it releases both area files and buffered point arrays.
+
+Protocol: ``begin(header)`` must be called first, then the blocks, then ``end_iter()`` (or the
+joining convenience ``end()``); without finalization the document is not valid JSON. Errors:
+``RuntimeError`` when ``end()`` is called
 before ``begin()`` and, for the streamed domains, when a values block arrives before the coordinates of
 its group; ``ValueError`` (or ``OverflowError``, see :class:`CovjsonStreamEncoder`) for an invalid
 ``max_fragment_bytes`` (at construction) and, from ``end()``, for an unsupported domain type (once a
