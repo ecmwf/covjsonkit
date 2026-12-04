@@ -1,0 +1,28 @@
+[package]
+name = "covjsonkit"
+repo = "ecmwf/covjsonkit"
+visibility = "public"
+fork-pull-requests = false
+compiler-inputs = []
+ci-schedule = "28 3 * * *"
+full-history = true
+
+[matrix.test]
+triggers = ["upstream-change", "rebuild-request"]
+
+[matrix.test.defaults]
+sccache = false
+job-script = "./.ci/test.sh.j2"
+runs-on = "ubuntu-latest"
+container = "eccr.ecmwf.int/public-ci-images/ubuntu24.04-base:latest"
+platform = "ubuntu-24.04"
+extras = "tests"
+
+[[matrix.test.include]]
+python-version = "3.11"
+
+[[matrix.test.include]]
+python-version = "3.12"
+
+[[matrix.test.include]]
+python-version = "3.13"
