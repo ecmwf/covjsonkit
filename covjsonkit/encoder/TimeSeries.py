@@ -427,20 +427,19 @@ class TimeSeries(Encoder):
                 #   * efas (forecast): date+time is the forecast *run* reference;
                 #     each (date, time) run is its own coverage and the steps
                 #     become that coverage's t-axis.
-                #   * anything else (e.g. enfh): legacy one-coverage-per-hdate
-                #     with a scalar "Forecast date".
+                #   * anything else (e.g. enfh): one coverage per run
+                #     (hdate + time) with a scalar "Forecast date" equal to
+                #     that run reference, like efas.
                 stream = d.get("stream")
                 is_ce = d.get("class") == "ce"
                 collapse = is_ce and stream == "efcl"
                 forecast = is_ce and stream == "efas"
                 if collapse:
                     key = (lat, lon, level, number)
-                elif forecast:
-                    # Reference datetime of the forecast run = date + time.
+                else:
+                    # Reference datetime of the run = date/hdate + time.
                     reference = reference_datetime(hdate, time_off)
                     key = (lat, lon, level, number, reference)
-                else:
-                    key = (lat, lon, level, number, stringify(hdate))
                 if key not in coverages:
                     meta = {}
                     for name in axis_names:
@@ -451,9 +450,9 @@ class TimeSeries(Encoder):
                         meta["anoffset"] = anoffsets["anoffset"]
                     meta["number"] = number
                     meta["levelist"] = level
-                    # efas: Forecast date is the run (date + time); efcl: none;
-                    # otherwise one coverage per hdate.
-                    set_forecast_date(meta, reference if forecast else hdate)
+                    # efas / other (e.g. enfh): Forecast date is the run
+                    # (date or hdate + time); efcl: none.
+                    set_forecast_date(meta, None if collapse else reference)
                     coverages[key] = {
                         "lat": lat,
                         "lon": lon,
