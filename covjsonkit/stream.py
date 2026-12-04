@@ -33,8 +33,9 @@ the numeric formatting and streamed-array fragment guarantees are identical in b
 Spec point domains additionally read compact ``header.tag_sets`` / ``block.tag_ids`` and request
 inventory. MultiPointSeries uses one canonical sorted cell domain per run/member, point-major levels,
 and explicit request-to-composite mappings. Position/PointSeries/VerticalProfile expand tags in
-request order. Point buffering is refused above ``max_point_buffer_bytes`` (default 32 MiB), a
-conservative retained-array/output model, not an RSS or producer whole-tree extraction limit.
+request order. The optional ``max_point_buffer_bytes`` safeguard refuses point buffering above a
+conservative retained-array/output model. Unset or None means no limit, as in legacy mode. It is not
+an RSS or producer whole-tree extraction limit; the high-water estimate is collected in either case.
 ``point_buffer_estimated_bytes_max`` reports its high-water estimate; ``close()`` releases arrays.
 
 Protocol: ``begin(header)`` must be called first (it resets the encoder), then the blocks, then ``end()``;
@@ -447,13 +448,13 @@ class CovjsonStreamEncoder:
             raise ValueError(f"Unknown CovJSON layout {self.layout!r}; expected 'legacy' or 'spec'")
         #: upper bound on one fragment of :meth:`encode_iter` (``config["max_fragment_bytes"]`` wins)
         self.max_fragment_bytes = _fragment_limit(self.config.get("max_fragment_bytes") or max_fragment_bytes)
-        self.max_point_buffer_bytes = self.config.get("max_point_buffer_bytes", 32 * 1024 * 1024)
-        if (
+        self.max_point_buffer_bytes = self.config.get("max_point_buffer_bytes")
+        if self.max_point_buffer_bytes is not None and (
             isinstance(self.max_point_buffer_bytes, bool)
             or not isinstance(self.max_point_buffer_bytes, int)
             or self.max_point_buffer_bytes <= 0
         ):
-            raise ValueError("max_point_buffer_bytes must be a positive integer")
+            raise ValueError("max_point_buffer_bytes must be a positive integer or None")
         self._header = None
         self.n_coverages = 0
         self._streaming = True
@@ -682,7 +683,7 @@ class CovjsonStreamEncoder:
         self.point_buffer_estimated_bytes = 0
 
     def _reserve_points(self, block, *, coordinates):
-        """Cap a conservative array + Python output model, not the caller's whole-tree allocation."""
+        """Track the array/output model and optional safeguard, not the caller's whole-tree allocation."""
         if self.layout != "spec" or self.header.domain_type not in (
             "PointSeries",
             "VerticalProfile",
@@ -706,7 +707,7 @@ class CovjsonStreamEncoder:
         self.point_buffer_estimated_bytes_max = max(
             self.point_buffer_estimated_bytes_max, self.point_buffer_estimated_bytes
         )
-        if self.point_buffer_estimated_bytes > self.max_point_buffer_bytes:
+        if self.max_point_buffer_bytes is not None and self.point_buffer_estimated_bytes > self.max_point_buffer_bytes:
             self._buffered = []
             raise ValueError(
                 "Spec point buffering exceeds max_point_buffer_bytes; request fewer points/times/levels "
