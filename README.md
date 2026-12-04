@@ -99,7 +99,7 @@ What is bounded, and what is not:
 * The arrays of the blocks themselves are held by the caller.
 
 > \[!NOTE\]
-> The stream encoder currently writes the **legacy covjsonkit 0.2.26 CoverageJSON layout** (`latitude`/`longitude`/`levelist` axes or a `composite` tuple axis with those coordinates, a single CRS84 `referencing` entry, one-dimensional ranges, composite tuples ordered `[lat, lon, level]`, or `[t, lat, lon, level]` for buffered `Trajectory`), **not** the OGC-spec-compliant layout of the `develop` branch. This is expected to change to the spec layout in a later release.
+> The default remains the **legacy covjsonkit 0.2.26 layout** for existing block producers. Explicit `layout="spec"` (or `config["layout"]`) selects longitude-first x/y/(z) coordinates, split reference systems and spec ranges. Producers must supply spec valid times and `header.include_z`; this writer does not calculate forecast times.
 
 #### Protocol
 
@@ -107,17 +107,22 @@ What is bounded, and what is not:
 from covjsonkit.stream import CovjsonStreamEncoder
 
 encoder = CovjsonStreamEncoder()                    # one instance per document
-with open("result.covjson", "wb") as out:
-    out.write(encoder.begin(header))                # opens the collection
-    for block in blocks:
-        for fragment in encoder.encode_iter(block): # bytes; array text at most max_fragment_bytes each
+try:
+    with open("result.covjson", "wb") as out:
+        out.write(encoder.begin(header))
+        for block in blocks:
+            for fragment in encoder.encode_iter(block):
+                out.write(fragment)
+        for fragment in encoder.end_iter():         # fragmented final coverage + collection tail
             out.write(fragment)
-    out.write(encoder.end())                        # closes the collection
+finally:
+    encoder.close()                                # also on errors / consumer cancellation
 ```
 
 * `begin(header)` returns the opening bytes and must be called first.
 * `encode_iter(block)` returns a generator of the block's fragments (`bytes`). The fragments of a block must be consumed **completely and in order** before the next block is passed to the encoder, because the encoder's state advances as they are produced. `encode(block)` is the buffered equivalent (`b"".join(encode_iter(block))`) and returns one `bytes` per block.
-* `end()` returns the closing bytes and is **mandatory**: without it the output is not valid JSON. For the buffered domains (below) it also writes all the coverages.
+* Finalization with `end_iter()` (or the joining convenience `end()`) is **mandatory**: without it the output is not valid JSON. For buffered domains it also writes all coverages.
+* `end_iter()` is the fragmented equivalent of `end()` and must be used for large area series. `end()` remains a joining convenience. `close()` is idempotent and releases temporary files without finishing the document; callers must use it in `finally` when consumption can stop early.
 * The document is the concatenation of everything returned, in order. It is served as `content_type = "application/prs.coverage+json"`; `file_extension = "covjson"`. Both are attributes of the encoder.
 * Missing values (NaN) are written as `null`.
 
@@ -126,7 +131,7 @@ with open("result.covjson", "wb") as out:
 The largest size of a fragment of array text from `encode_iter` (see above for what it does not cover). It defaults to 8 MiB (`covjsonkit.stream.DEFAULT_MAX_FRAGMENT_BYTES`) and can be given in two places:
 
 * as the constructor argument: `CovjsonStreamEncoder(max_fragment_bytes=1_000_000)`;
-* in the `config` dictionary: `CovjsonStreamEncoder({"max_fragment_bytes": 1_000_000})`. The encoder reads `config["max_fragment_bytes"]`, and when that value is truthy it **overrides** the constructor argument; a falsy value (`None`, `0`, `""`, `False`) is ignored and the argument is used. polytope-mars passes the `encoders.covjson` section of its configuration as this dictionary (the key is read from that section, not from `encoders` itself; note that the `CovjsonEncoderConfig` model of the polytope-mars version this was written against declares only `param_db`, so the key has to be declared there to be passed on).
+* in the `config` dictionary: `CovjsonStreamEncoder({"max_fragment_bytes": 1_000_000})`. A truthy config value **overrides** the constructor argument; a falsy value (`None`, `0`, `""`, `False`) is ignored and the argument is used. polytope-mars forwards its validated `encoders.covjson` section as this dictionary.
 
 The chosen value (the config value if truthy, else the argument) is converted with `int()` and the result must be positive, otherwise the constructor raises:
 
@@ -136,11 +141,64 @@ The chosen value (the config value if truthy, else the argument) is converted wi
 
 The limit is met by slicing the arrays of a block, and a fragment always holds at least one point, so a single point can exceed a limit smaller than its text.
 
+#### Spec area MultiPointSeries
+
+Select `layout="spec"`, `header.domain_type="MultiPointSeries"` and
+`header.extra["series_kind"]="area"`. Each physical group is still one instant:
+`group.coverage_key` identifies the run/member, `group.series_times` is its shared
+planned time axis and `group.time_index` locates the instant. Groups of a series
+must be consecutive; coordinates, tags and levels must stay identical. The writer
+validates coordinate/value lengths and rejects changes rather than misaligning values.
+
+One union run/member spill supplies all its polygons. `header.request_inventory`
+contains `(polygon index, optional label)`, `header.tag_sets` is an append-only
+table of sets of those pairs, and `block.tag_ids` maps each coordinate to a table
+entry. Uniform and overlapping membership are supported; overlaps are replayed for
+each polygon in request order. Coverage order is run, member, polygon, avoiding
+request-wide polygon-major storage. Composite order is level-major. Missing
+planned rows are null; wholly absent series/parameters are omitted.
+
+`config["spill_memory_limit"]` is a strict non-negative integer byte count, default
+**0 (disk-only)**. It caps all retained values together, not each parameter; on
+overflow the whole spill moves to a system temporary file. Disk reads/writes and
+JSON arrays are fragmented; no mmap or composite text cache can grow with steps.
+Provision disk for `8 × union points × levels × times × present parameters` for
+one active run/member. Disk errors propagate; success, errors and explicit
+`close()` release files. `spill_bytes` and `spill_bytes_max` expose disk writes.
+`memory_reservation()` returns fixed RAM and per-point live-storage allowances
+for a caller's extraction budget (in addition to twice `max_fragment_bytes`).
+Spill-row descriptors must also be budgeted, as polytope-mars does.
+
+
+#### Spec point identity and optional buffer bound
+
+Spec point `MultiPointSeries` is distinct from area MPS. Producers use
+`feature_type="timeseries"`, canonical request inventory/tags, and `group.series_key`
+for raw run/member identity. PM marks these headers with `extra["series_kind"]="point"`;
+only the explicit `"area"` marker selects area spill/extraction semantics.
+
+Point MPS writes unique cells sorted latitude then longitude, **point-major** levels,
+`mars:pointCompositeIndices` in request order (including duplicates), and optional
+`mars:pointLabels`. PointSeries/position/VerticalProfile expand tags in request
+order with typed labels and null cells. Area MPS has no point mapping extension.
+
+Point writers buffer their groups and assemble output in `end()`/`end_iter()`.
+`config["max_point_buffer_bytes"]` is optional: **None by default (unlimited)**,
+or a strict positive integer enabling a conservative retained-array/output-model
+refusal bound. It does not cap the producer's prior whole-tree get or process RSS.
+Oversize configured buffers raise `ValueError` before output. The estimate is
+reported as `point_buffer_estimated_bytes_max` even without a cap. This setting
+does not affect legacy output, areas or Tensogram. `close()` releases both point
+buffers and area spill files; cancellable consumers must own it in `finally`.
+
+
 #### Domain types
 
 | `header.domain_type` | Written |
 | --- | --- |
 | `MultiPoint` | streamed as the blocks arrive |
+| spec `MultiPointSeries` with `extra["series_kind"] == "area"` | bounded RAM/disk spill per run/member, fragmented polygons on series completion and `end_iter()` |
+| spec point `MultiPointSeries` (no area marker) | buffered point-major assembly, mappings/labels, optional point-buffer refusal bound |
 | `Trajectory` with `time_axis == "hdate"` | streamed as the blocks arrive |
 | `PointSeries`, `VerticalProfile`, other `Trajectory` | buffered and written by `end()` (expected to be small; their coverages cut across field groups: PointSeries is point-major by default (or series-major), Trajectory writes one coverage per series) |
 | anything else, including `shapefile` | not supported: `end()` raises `ValueError("Unsupported domain type ...")` once the stream held a *completed* group (one with its group end; an unfinished group is filtered out, and a stream without completed groups ends as an empty collection) |
