@@ -7,32 +7,84 @@ pieces gives exactly the bytes the legacy path produced with
 ``json.dumps(encoder.from_polytope*(tree)).encode()``, except that missing values (NaN) are written as
 ``null``.
 
-``encode_iter`` yields one fragment per slice of the block's arrays, each at most
-``max_fragment_bytes`` (constructor argument, default :data:`DEFAULT_MAX_FRAGMENT_BYTES` = 8 MiB), so
-neither the encoder nor its consumer ever holds the text of a whole block: a whole-world O2560
-coordinates block is ~800 MB of JSON but is handed over 8 MiB at a time.  The fragments of a block must
-be consumed completely and in order before the next block is encoded (the encoder's state advances as
-they are produced).  ``encode(block)`` is the buffered equivalent, ``b"".join(encode_iter(block))``, kept
-for callers that want one ``bytes`` per block.  The structural fragments (a coverage's metadata and ``t``
-axis, the collection's ``referencing`` and ``parameters``) are written whole: they are a few hundred
-bytes, and only point-feature collections, which are small by construction, are buffered to ``end()``.
+``encode_iter`` yields the array text (coordinates, values) of a streamed block as fragments of at most
+``max_fragment_bytes`` (constructor argument or config, default :data:`DEFAULT_MAX_FRAGMENT_BYTES` =
+8 MiB), each from a slice of the block's arrays and holding at least one point, so the text of a streamed
+block never exists at once: a whole-world O2560 coordinates block is ~800 MB of JSON but is handed over
+8 MiB at a time.  This is the whole memory guarantee; the rest is not bounded by ``max_fragment_bytes``:
+
+* the structural fragments (the collection's opening, a coverage's opening with its metadata and ``t``
+  axis, the header and closing of a range, the closing ``referencing`` and ``parameters``) are written
+  whole, whatever the limit; they are typically a few hundred bytes, more with long metadata;
+* a streamed coverage with several levels keeps the coordinates of its group until its values start;
+* the buffered domains (below) keep every group, with its arrays, until ``end()``, which serialises all
+  their coverages at once;
+* the arrays of a block are held by the caller, and a limit smaller than one point is exceeded by one
+  point per fragment.
+
+The fragments of a block must be consumed completely and in order before the next block is encoded (the
+encoder's state advances as they are produced).  ``encode(block)`` is the buffered equivalent,
+``b"".join(encode_iter(block))``, kept for callers that want one ``bytes`` per block.
+
+Document layout: this encoder currently writes the *legacy* covjsonkit 0.2.26 CoverageJSON layout
+(``latitude``/``longitude``/``levelist`` axes, or a ``composite`` tuple axis whose coordinates are named
+so; a single CRS84 ``referencing`` entry; one-dimensional ranges; composite tuples ordered
+``[lat, lon, level]``, or ``[t, lat, lon, level]`` for buffered Trajectory), not the OGC-spec-compliant
+layout of the ``develop`` branch.  It is expected to move to the spec layout in a later release.
+
+Protocol: ``begin(header)`` must be called first (it resets the encoder), then the blocks, then ``end()``;
+without ``end()`` the document is not valid JSON.  Errors: ``RuntimeError`` when ``end()`` is called
+before ``begin()`` and, for the streamed domains, when a values block arrives before the coordinates of
+its group; ``ValueError`` (or ``OverflowError``, see :class:`CovjsonStreamEncoder`) for an invalid
+``max_fragment_bytes`` (at construction) and, from ``end()``, for an unsupported domain type (once a
+completed group was seen).  ``encode_iter`` returns a lazy generator, so errors of a block surface when
+its fragments are consumed.
 
 Blocks are read structurally (attributes only), so this module imports neither polytope-feature nor
-polytope-mars:
+polytope-mars (their definitions are ``polytope_mars/blocks.py``):
 
 * header: ``feature_type``, ``domain_type``, ``time_axis``, ``parameters`` (each with ``id``,
   ``shortname``, ``name``, ``unit``, ``description``), ``referencing_coordinates``, ``extra``;
 * group (``block.group``): ``index``, ``t``, ``params``, ``levels``, ``n_points``, ``mars_metadata``;
-* coordinates block: ``lat``, ``lon`` (float arrays); values block: ``param``, ``level``, ``values``
-  (float array, NaN = missing); group end: only ``group``.
+* coordinates block: ``group``, ``lat``, ``lon`` (float arrays); values block: ``group``, ``param``,
+  ``level``, ``values`` (float array, NaN = missing); group end: only ``group``.
 
-A group's points may arrive in one block or in several consecutive ones: blocks are placed by arrival
-order, so a producer that splits a field writes the same bytes as one that does not.
+Semantics of the block contract:
 
-MultiPoint coverages are written as the blocks arrive (memory independent of the coverage size, apart
-from the coordinates of the current coverage when it has several levels).  PointSeries,
-VerticalProfile and Trajectory collections are small and their legacy layout is point-major across field
-groups, so their groups are buffered and written by ``end()``.
+* A block is told apart by its attributes: one with ``lat`` is a coordinates block, one with ``values``
+  and ``param`` a values block, anything else ends its group (``group`` is all it needs).
+* The blocks of a group are its coordinates (before any of its values), then, per parameter and per level,
+  its values, then the group end.  A group's points may arrive in one block or in several consecutive
+  ones: blocks are placed by arrival order, so a producer that splits a field writes the same bytes as one
+  that does not.
+* Group object identity (``is``), not ``group.index``, identifies a group: a block whose ``group`` is a
+  different object from the previous block's starts a new group.  In the streamed domains a group is one
+  coverage.  The buffered domains turn groups into coverages at ``end()``: consecutive groups with equal
+  ``mars_metadata`` and ``levels`` are combined into one series (PointSeries, Trajectory), and one group
+  can become several coverages (one per point, and per level for PointSeries).  A group that never
+  received its group end is not written by the buffered domains.
+* Empty ``group.levels`` means the single level 0 (written as ``0`` on the composite axis); the values
+  blocks of such a group carry ``level=None``.
+* ``group.n_points`` is the number of horizontal points of the group: the total length of ``lat`` over
+  its coordinates blocks, i.e. the points per (parameter, level).  Only the streamed domains use it: they
+  write ``[n_points * max(1, len(levels))]`` as the ``shape`` of each range before its values are known,
+  and do not check it against the values actually sent (a wrong ``n_points`` gives a wrong ``shape``).
+  The buffered domains ignore it and derive their range shapes from the layout of the domain.
+* A values block's ``param`` must be the ``id`` of one of the header's ``parameters``: the range is named
+  after that parameter's ``shortname``, and the collection's ``parameters`` lists the parameters some
+  block carried values of.  An id that is not in the header is written under the id itself and is not
+  listed in ``parameters`` (streamed domains), or is dropped (buffered domains).
+
+Domain types: ``MultiPoint`` and ``Trajectory`` with ``time_axis == "hdate"`` are written as the blocks
+arrive; their array text is sliced as described above, and a multi-level group keeps its coordinates
+until its values start.  ``PointSeries``, ``VerticalProfile`` and the other ``Trajectory`` collections
+are expected to be small and their coverages cut across field groups (PointSeries point-major by default
+or series-major; Trajectory one coverage per series), so their groups are buffered and all their
+coverages are serialised by ``end()``.  For any other ``domain_type`` ``end()``
+raises ``ValueError`` as soon as the stream held a *completed* group (one with its group end; an
+unfinished group is filtered out, and a stream without completed groups ends as an empty collection); in
+particular a header with ``domain_type == "shapefile"`` is announced as ``MultiPoint`` by ``begin()`` but
+is not supported.
 """
 
 from __future__ import annotations
@@ -309,7 +361,26 @@ class _OpenCoverage:
 
 
 class CovjsonStreamEncoder:
-    """CoverageJSON encoder for the polytope-mars block stream (one instance per request)."""
+    """CoverageJSON encoder for the polytope-mars block stream (one instance per request).
+
+    Usage: ``begin(header)``, then ``encode_iter(block)`` (or ``encode(block)``) for every block, then
+    ``end()``; the document is the concatenation of everything returned, in order.  See the module
+    docstring for the block contract and for which domain types are streamed.
+
+    ``config`` is a dict (polytope-mars passes its ``encoders.covjson`` section); its only key read here is
+    ``max_fragment_bytes``.  The limit is ``config["max_fragment_bytes"]`` if that is truthy, else the
+    ``max_fragment_bytes`` argument (default :data:`DEFAULT_MAX_FRAGMENT_BYTES`); a falsy config value
+    (``None``, ``0``, ``""``, ``False``) is ignored and falls back to the argument, whatever its own
+    validity.  The chosen value is converted with ``int()`` and must then be positive: floats are
+    truncated (``1.5`` -> 1, but ``0.5`` -> 0 is rejected), integer strings (``"7"``) and ``True`` (as 1)
+    are accepted; ``ValueError`` is raised for values ``int()`` cannot convert (``"1.5"``, ``"x"``,
+    ``nan``, ``None`` as the argument, other types) and for a result <= 0; ``inf`` raises
+    ``OverflowError`` (from ``int()``, not wrapped).  All of these are raised by the constructor.
+
+    ``max_fragment_bytes`` bounds the array text of a streamed block (see the module docstring); it slices
+    arrays of points and a fragment holds at least one point, so a limit smaller than one point's text is
+    exceeded.  Structural fragments are not subject to it.
+    """
 
     content_type = "application/prs.coverage+json"
     file_extension = "covjson"
@@ -338,6 +409,12 @@ class CovjsonStreamEncoder:
     # -- protocol ----------------------------------------------------------------------------------------
 
     def begin(self, header) -> bytes:
+        """Reset the encoder for a new document of ``header`` and return its opening bytes.
+
+        The opening is the collection's type, ``domainType`` and the start of ``coverages``.  A
+        ``domain_type`` of ``"shapefile"`` is written as ``"MultiPoint"`` but is not a supported domain:
+        ``end()`` raises ``ValueError`` for it once the stream held a completed group.
+        """
         self._header = header
         self.n_coverages = 0
         self._shortname = {p.id: p.shortname for p in header.parameters}
@@ -359,9 +436,11 @@ class CovjsonStreamEncoder:
         return b"".join(self.encode_iter(block))
 
     def encode_iter(self, block) -> Iterator[bytes]:
-        """The block as fragments of at most ``max_fragment_bytes``, each from a slice of its arrays.
+        """The block as fragments, each from a slice of its arrays.
 
-        The fragments of a block must be consumed completely, in order, before the next block is
+        The array text of a streamed block is sliced into fragments of at most ``max_fragment_bytes``
+        (at least one point each); structural fragments are not capped (see the module docstring).  The
+        fragments of a block must be consumed completely, in order, before the next block is
         encoded: the encoder's state (separators, open ranges) advances as they are produced.
         """
         if hasattr(block, "lat"):
@@ -371,6 +450,13 @@ class CovjsonStreamEncoder:
         return self._group_end(block)
 
     def end(self) -> bytes:
+        """The closing bytes of the document; mandatory, the output is not valid JSON without them.
+
+        Writes the coverages of a buffered domain (``PointSeries``, ``VerticalProfile``, ``Trajectory``
+        other than ``hdate``) and closes ``coverages``, then adds the collection's ``referencing`` and
+        ``parameters``.  Raises ``RuntimeError`` if ``begin()`` was not called and ``ValueError`` for an
+        unsupported domain type once a completed group was buffered.
+        """
         out = []
         if not self._streaming:
             covs = self._buffered_coverages()
