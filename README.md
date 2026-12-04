@@ -170,12 +170,35 @@ for a caller's extraction budget (in addition to twice `max_fragment_bytes`).
 Spill-row descriptors must also be budgeted, as polytope-mars does.
 
 
+#### Spec point identity and optional buffer bound
+
+Spec point `MultiPointSeries` is distinct from area MPS. Producers use
+`feature_type="timeseries"`, canonical request inventory/tags, and `group.series_key`
+for raw run/member identity. PM marks these headers with `extra["series_kind"]="point"`;
+only the explicit `"area"` marker selects area spill/extraction semantics.
+
+Point MPS writes unique cells sorted latitude then longitude, **point-major** levels,
+`mars:pointCompositeIndices` in request order (including duplicates), and optional
+`mars:pointLabels`. PointSeries/position/VerticalProfile expand tags in request
+order with typed labels and null cells. Area MPS has no point mapping extension.
+
+Point writers buffer their groups and assemble output in `end()`/`end_iter()`.
+`config["max_point_buffer_bytes"]` is optional: **None by default (unlimited)**,
+or a strict positive integer enabling a conservative retained-array/output-model
+refusal bound. It does not cap the producer's prior whole-tree get or process RSS.
+Oversize configured buffers raise `ValueError` before output. The estimate is
+reported as `point_buffer_estimated_bytes_max` even without a cap. This setting
+does not affect legacy output, areas or Tensogram. `close()` releases both point
+buffers and area spill files; cancellable consumers must own it in `finally`.
+
+
 #### Domain types
 
 | `header.domain_type` | Written |
 | --- | --- |
 | `MultiPoint` | streamed as the blocks arrive |
 | spec `MultiPointSeries` with `extra["series_kind"] == "area"` | bounded RAM/disk spill per run/member, fragmented polygons on series completion and `end_iter()` |
+| spec point `MultiPointSeries` (no area marker) | buffered point-major assembly, mappings/labels, optional point-buffer refusal bound |
 | `Trajectory` with `time_axis == "hdate"` | streamed as the blocks arrive |
 | `PointSeries`, `VerticalProfile`, other `Trajectory` | buffered and written by `end()` (expected to be small; their coverages cut across field groups: PointSeries is point-major by default (or series-major), Trajectory writes one coverage per series) |
 | anything else, including `shapefile` | not supported: `end()` raises `ValueError("Unsupported domain type ...")` once the stream held a *completed* group (one with its group end; an unfinished group is filtered out, and a stream without completed groups ends as an empty collection) |

@@ -577,6 +577,9 @@ class CovjsonStreamEncoder:
         """Release temporary storage, including after an abandoned stream."""
         if self._area_writer is not None:
             self._area_writer.close()
+        self._buffered = []
+        self._current = None
+        self.point_buffer_estimated_bytes = 0
 
     @property
     def spill_bytes(self):
@@ -726,12 +729,6 @@ class CovjsonStreamEncoder:
         self._current = None
 
     # -- buffered domains ---------------------------------------------------------------------------------
-
-    def close(self):
-        """Release buffered arrays on completion, failure or consumer abandonment."""
-        self._buffered = []
-        self._current = None
-        self.point_buffer_estimated_bytes = 0
 
     def _reserve_points(self, block, *, coordinates):
         """Cap a conservative array + Python output model, not the caller's whole-tree allocation."""
