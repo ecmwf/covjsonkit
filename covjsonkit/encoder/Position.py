@@ -1,7 +1,16 @@
 import logging
 import time
 
-from .encoder import Encoder, anoffset_timedelta, is_reanalysis, range_shape, valid_time
+from .encoder import (
+    Encoder,
+    add_label,
+    anoffset_timedelta,
+    expand_points_by_tags,
+    is_reanalysis,
+    range_shape,
+    tag_sort_key,
+    valid_time,
+)
 
 
 class Position(Encoder):
@@ -34,6 +43,7 @@ class Position(Encoder):
         coverage["domain"]["axes"] = axes
 
     def add_range(self, coverage, values):
+        values = self._present_values(values)
         for parameter in values.keys():
             param = self.convert_param_id_to_param(parameter)
             coverage["ranges"][param] = {}
@@ -123,10 +133,14 @@ class Position(Encoder):
                     include_z=include_z,
                 )
 
-        return self.covjson
+        return self._finalize_collection()
 
     def from_polytope(self, result, date_key: str = "date") -> dict:
         """Encode a polytope ``TensorIndexTree`` result into a PointSeries (Position) CoverageJSON collection.
+
+        A requested point whose values are all ``None`` is not dropped: it is emitted, in request
+        order, with its label and ``null`` range values. Only a date with no data for any point is
+        omitted (``ValueError`` if there is none left). See ``docs/TIMESERIES_LABELS.md``.
 
         Args:
             result: The polytope ``TensorIndexTree`` containing the data to be converted.
@@ -142,7 +156,7 @@ class Position(Encoder):
         fields["lat"] = 0
         fields["param"] = 0
         fields["number"] = [0]
-        fields["step"] = 0
+        fields["step"] = [0]
         fields["dates"] = []
         fields["levels"] = [0]
         fields["has_level_axis"] = False
@@ -164,8 +178,8 @@ class Position(Encoder):
         coordinates = {}
 
         levels = fields["levels"]
-        if fields["param"] == 0:
-            raise ValueError("No data was returned.")
+        if fields["param"] == 0 or not fields["dates"]:
+            return self._finalize_collection()
         for para in fields["param"]:
             self.add_parameter(para)
 
@@ -209,10 +223,12 @@ class Position(Encoder):
         logging.debug("The fields retrieved were: %s", fields)  # noqa: E501
         logging.debug("The range_dict created was: %s", range_dict)  # noqa: E501
 
-        for i, point in enumerate(range(points)):
+        entries = expand_points_by_tags(coords[fields["dates"][0]].get("tags"), points)
+
+        for i, label in entries:
             for date in fields["dates"]:
-                for level in fields["levels"]:
-                    for num in fields["number"]:
+                for num in fields["number"]:
+                    for level in fields["levels"]:
                         val_dict = {}
                         for para in fields["param"]:
                             val_dict[para] = []
@@ -240,6 +256,7 @@ class Position(Encoder):
                             mm.pop("Forecast date", None)
                         else:
                             mm["Forecast date"] = date
+                        add_label(mm, label)
                         self.add_coverage(mm, coordinates[date][i], val_dict, include_z)
 
         end = time.time()
@@ -247,7 +264,7 @@ class Position(Encoder):
         logging.debug("Coverage creation: %s", end)  # noqa: E501
         logging.debug("Coverage creation: %s", delta)  # noqa: E501
 
-        return self.covjson
+        return self._finalize_collection()
 
     def from_polytope_reforecast(self, result) -> dict:
         """Encode reforecast/reanalysis data into a PointSeries (Position) collection.
@@ -265,10 +282,11 @@ class Position(Encoder):
         include_z = self._tree_has_axis(result, "levelist")
         self._set_references(include_z)
 
-        coverages, param_order = self._reforecast_coverages(result, by_step=False)
+        coverages, param_order = self._reforecast_coverages(result, by_step=False, by_tag=True)
         for para in param_order:
             self.add_parameter(para)
 
+        tag_indices = {}
         for cov in coverages:
             series_by_point = {}
             for (valid, lat, lon, level), values in cov["entries"].items():
@@ -278,8 +296,19 @@ class Position(Encoder):
                 coords = {"latitude": [lat], "longitude": [lon], "levelist": [level], "t": times}
                 val_dict = {para: [series[t].get(para) for t in times] for para in param_order}
                 self.add_coverage(dict(cov["meta"]), coords, val_dict, include_z)
+                tag_indices[id(self.covjson["coverages"][-1])] = cov["tag_index"]
 
-        return self.covjson
+        self.covjson["coverages"].sort(
+            key=lambda coverage: (
+                tag_sort_key(tag_indices.get(id(coverage))),
+                coverage["domain"]["axes"]["y"]["values"][0],
+                coverage["domain"]["axes"]["x"]["values"][0],
+                coverage["mars:metadata"].get("Forecast date", coverage["domain"]["axes"]["t"]["values"][0]),
+                coverage["mars:metadata"].get("number", 0),
+                coverage["domain"]["axes"].get("z", {"values": [0]})["values"][0],
+            )
+        )
+        return self._finalize_collection()
 
     def from_polytope_month(self, result):
         coords = {}
@@ -308,8 +337,8 @@ class Position(Encoder):
         include_z = fields["has_level_axis"]
         self._set_references(include_z)
 
-        if fields["param"] == 0:
-            raise ValueError("No data was returned.")
+        if fields["param"] == 0 or not fields["dates"]:
+            return self._finalize_collection()
         for para in fields["param"]:
             self.add_parameter(para)
 
@@ -321,8 +350,10 @@ class Position(Encoder):
         points = len(coords[fields["dates"][0]]["composite"])
 
         # Build one coordinate entry per point per level; the t axis is all months.
+        entries = expand_points_by_tags(coords[fields["dates"][0]].get("tags"), points)
+
         coordinates = []
-        for i in range(points):
+        for i, label in entries:
             for level in fields["levels"]:
                 coord_entry = {
                     "latitude": [coords[fields["dates"][0]]["composite"][i][0]],
@@ -330,7 +361,7 @@ class Position(Encoder):
                     "levelist": [level],
                     "t": [f"{date}-01T00:00:00Z" for date in fields["dates"]],
                 }
-                coordinates.append((i, level, coord_entry))
+                coordinates.append((i, label, level, coord_entry))
 
         end = time.time()
         logging.debug("Coords creation: %s", end)  # noqa: E501
@@ -343,7 +374,7 @@ class Position(Encoder):
         logging.debug("The fields retrieved were: %s", fields)  # noqa: E501
         logging.debug("The range_dict created was: %s", range_dict)  # noqa: E501
 
-        for i, level, coord_entry in coordinates:
+        for i, label, level, coord_entry in coordinates:
             for num in fields["number"]:
                 val_dict = {}
                 for para in fields["param"]:
@@ -363,13 +394,14 @@ class Position(Encoder):
                 mm = mars_metadata.copy()
                 mm["number"] = num
                 mm["levelist"] = level
+                add_label(mm, label)
                 self.add_coverage(mm, coord_entry, val_dict, include_z)
 
         end = time.time()
         logging.debug("Coverage creation: %s", end)  # noqa: E501
         logging.debug("Coverage creation takes: %s", end - start)  # noqa: E501
 
-        return self.covjson
+        return self._finalize_collection()
 
     def from_polytope_step(self, result):
         coords = {}
@@ -401,8 +433,8 @@ class Position(Encoder):
 
         coordinates = {}
 
-        if fields["param"] == 0:
-            raise ValueError("No data was returned.")
+        if fields["param"] == 0 or not fields["dates"]:
+            return self._finalize_collection()
         for para in fields["param"]:
             self.add_parameter(para)
 
@@ -440,7 +472,9 @@ class Position(Encoder):
         start = time.time()
         logging.debug("Coverage creation: %s", start)  # noqa: E501
 
-        for i, point in enumerate(range(points)):
+        entries = expand_points_by_tags(coords[fields["dates"][0]].get("tags"), points)
+
+        for i, label in entries:
             for j, level in enumerate(fields["levels"]):
                 for num in fields["number"]:
                     val_dict = {}
@@ -452,6 +486,7 @@ class Position(Encoder):
                     mm = mars_metadata.copy()
                     mm["number"] = num
                     mm["Forecast date"] = date
+                    add_label(mm, label)
                     self.add_coverage(
                         mm,
                         coordinates[fields["dates"][0]][(i * len(fields["levels"]) + j)],
@@ -464,4 +499,4 @@ class Position(Encoder):
         logging.debug("Coverage creation: %s", end)  # noqa: E501
         logging.debug("Coverage creation: %s", delta)  # noqa: E501
 
-        return self.covjson
+        return self._finalize_collection()
