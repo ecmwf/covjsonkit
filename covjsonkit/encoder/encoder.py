@@ -56,6 +56,11 @@ def is_merged_node(node) -> bool:
     return hasattr(node, "axes") and getattr(node, "axes", None) is not None
 
 
+def number_or_none(value):
+    """Convert bitmap-missing NaN to JSON null without dropping its grid point."""
+    return None if value is None or np.isnan(value) else float(value)
+
+
 def range_shape(values, axis_name):
     """Return ``(shape, axisNames)`` for a one-dimensional NdArray range.
 
@@ -658,7 +663,7 @@ class Encoder(ABC):
                                     if key in range_dict:
                                         del range_dict[key]
             else:
-                result = [float(val) if val is not None else val for val in result]
+                result = [number_or_none(val) for val in result]
                 level_len = len(result) / len(fields["levels"])
                 num_len = level_len / len(fields["number"])
                 para_len = num_len / len(fields["param"])
@@ -798,7 +803,7 @@ class Encoder(ABC):
                                     if key in range_dict:
                                         del range_dict[key]
             else:
-                result = [float(val) if val is not None else val for val in result]
+                result = [number_or_none(val) for val in result]
                 level_len = len(result) / len(fields["levels"])
                 num_len = level_len / len(fields["number"])
                 para_len = num_len / len(fields["param"])
@@ -925,7 +930,7 @@ class Encoder(ABC):
                                     if key in range_dict:
                                         del range_dict[key]
             else:
-                result = [float(val) if val is not None else val for val in result]
+                result = [number_or_none(val) for val in result]
                 date_len = len(result) / len(fields["dates"])
                 level_len = date_len / len(fields["levels"])
                 para_len = level_len / len(fields["param"])
@@ -1087,7 +1092,7 @@ class Encoder(ABC):
                                 if rkey in range_dict:
                                     del range_dict[rkey]
             else:
-                result = [float(val) if val is not None else val for val in result]
+                result = [number_or_none(val) for val in result]
 
                 n_dates = len(leaf_dates)
                 n_levels = len(fields["levels"])
@@ -1342,7 +1347,7 @@ class Encoder(ABC):
             if para not in param_order:
                 param_order.append(para)
             entry = (valid, float(rec["latitude"]), float(rec["longitude"]), level)
-            coverages[key]["entries"].setdefault(entry, {})[para] = float(rec["__value__"])
+            coverages[key]["entries"].setdefault(entry, {})[para] = number_or_none(rec["__value__"])
 
         if not coverages:
             raise ValueError("No data was returned.")

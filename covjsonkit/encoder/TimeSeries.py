@@ -8,6 +8,7 @@ from .encoder import (
     Encoder,
     anoffset_timedelta,
     iso_utc,
+    number_or_none,
     range_shape,
     reference_datetime,
     set_forecast_date,
@@ -668,7 +669,7 @@ class TimeSeries(Encoder):
                 if para not in param_order:
                     param_order.append(para)
                 params = coverages[key]["params"]
-                params.setdefault(para, []).append((stamp, float(value)))
+                params.setdefault(para, []).append((stamp, number_or_none(value)))
 
         def recurse(node, path):
             children = node.children
