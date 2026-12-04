@@ -54,3 +54,18 @@ def test_all_bitmap_missing_field_keeps_its_range():
     tree = forecast_tree([(48.0, 11.0, [np.nan])])
     result = Covjsonkit().encode("CoverageCollection", "BoundingBox").from_polytope(tree)
     assert result["coverages"][0]["ranges"]["2t"]["values"] == [None]
+
+
+def test_position_without_step_uses_the_datetime():
+    tree = forecast_tree([(48.0, 11.0, [1.0])], date=np.datetime64("2020-01-01T12:00:00"))
+    current = tree
+    while current.children:
+        child = current.children[0]
+        if child.axis.name == "step":
+            current.children = child.children
+            break
+        current = child
+    result = Covjsonkit().encode("CoverageCollection", "Position").from_polytope(tree)
+    coverage = result["coverages"][0]
+    assert coverage["domain"]["axes"]["t"]["values"] == ["2020-01-01T12:00:00Z"]
+    assert coverage["ranges"]["2t"]["values"] == [1.0]
