@@ -26,6 +26,10 @@ Rules (see ``.ecmwf-multi-agents/plans/xarray-refactor.md``):
   Unknown or identical bases: ``ValueError`` (suggesting ``legacy=True``). Runs with the same valid time
   but disjoint cells are not a collision: they stay separate fields and ``build_dataset`` merges them
   into one cell in the ``valid_time`` layout.
+* MultiPointSeries with ``mars:pointCompositeIndices`` is point data. Without the mapping it
+  has area semantics: ``area_id`` is the metadata label, or its coverage ordinal within each
+  run/member group. This also applies to untagged direct-API point MPS. Repeated unlabelled
+  unmapped coverages become separate areas; mapped point and labelled duplicate guards remain.
 
 Pure Python/numpy/pandas; earthkit is not imported.
 """
@@ -86,9 +90,9 @@ class FieldSet:
             anoffset shift (so it can be negative) and may differ from the MARS ``step``.
         slots: ``pandas.DataFrame``, one row per slot in field order, columns ``latitude``, ``longitude``
             (float64), ``label`` (``mars:metadata.label`` of the coverage, else ``None``), ``area_id``
-            (area features only: the label if any, else the position of the area's point set among the
-            distinct sets in first-seen order; ``None`` for point features) and ``occurrence`` (int, 0
-            for the first of identical horizontal points within a level).
+            (area features: label if any; MultiPoint uses first-seen point sets, unmapped MPS uses
+            coverage order per run/member; ``None`` for mapped point MPS and other point features)
+            and ``occurrence`` (int, 0 for the first identical horizontal point within a level).
         time_fallback: ``True`` when valid times collide between runs with known, different bases (they list
             the same cells): ``valid_time`` cannot be a Dataset dimension, only ``forecast_reference_time`` +
             ``step`` can.
@@ -144,6 +148,15 @@ class _Coverage:
     grid: tuple | None = None  # (y values, x values) for separate x/y axes
     slot_index: np.ndarray | None = None
     point_labels: list | None = None  # optional request-order labels from an MPS mapping
+
+    @property
+    def is_series_area(self):
+        """Mapping presence distinguishes point MPS from area MPS (§10).
+
+        Untagged direct-API point MPS also takes area semantics; no new wire
+        element is inferred from tuple order, geometry or optional metadata.
+        """
+        return self.domain_type == "MultiPointSeries" and self.point_labels is None
 
 
 @dataclass
@@ -397,7 +410,7 @@ def _register_slots(coverages):
 
     for cov in coverages:
         label = cov.metadata.get("label")
-        is_area = cov.domain_type in _AREA_DOMAIN_TYPES
+        is_area = cov.domain_type in _AREA_DOMAIN_TYPES or cov.is_series_area
         area_id = None
         # Match the legacy per-request occurrence convention across member/run/level fields.
         context = (
@@ -408,13 +421,22 @@ def _register_slots(coverages):
             tuple(cov.levels),
         )
         if is_area:
+            if cov.is_series_area:
+                # One series per polygon in run/member/polygon order. Reset the
+                # ordinal per run/member, not per geometry, parameter or level.
+                base = _base_time(cov.metadata)
+                run = base if base is not None else tuple(cov.valid_times)
+                area_ordinal = occurrence((run, cov.metadata.get("number")), "series-area")
             if label is not None:
                 area_id = label
                 area_key = ("label", label)
             else:
-                point_set = tuple(cov.horizontal)
-                area_occurrence = occurrence(context, ("area", point_set))
-                area_id = area_sets.setdefault((point_set, area_occurrence), len(area_sets))
+                if cov.is_series_area:
+                    area_id = area_ordinal
+                else:
+                    point_set = tuple(cov.horizontal)
+                    area_occurrence = occurrence(context, ("area", point_set))
+                    area_id = area_sets.setdefault((point_set, area_occurrence), len(area_sets))
                 area_key = ("set", area_id)
         cov_slots = []
         for h, (lat, lon, occ) in enumerate(cov.horizontal):

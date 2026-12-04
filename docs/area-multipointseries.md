@@ -50,8 +50,11 @@ All area-MPS documents dispatch to the TimeSeries decoder, not the old area
 decoders. The default xarray API and field methods read level-major composites:
 
 - `to_xarray()` returns one canonical Dataset with time, member, level and points
-  axes as specified in §9. There is **no `area_id`**. Labelled polygons retain
-  separate overlapping point slots and a `label` coordinate.
+  axes as specified in §9. Area MPS has **`area_id` on `points`**: the label when
+  present, otherwise 0, 1, … from coverage order within each run/member group.
+  Both labelled and unlabelled overlaps retain separate point slots and values;
+  labelled polygons also have a `label` coordinate. The guide's previous
+  statement that area MPS has no area_id is obsolete.
 - `to_xarray(legacy=True)` returns one Dataset per coverage (run/member/polygon),
   or a single Dataset for one coverage; dims are `(t, points)` or
   `(t, points, levelist)` for multiple levels. Missing values become NaN.
@@ -60,11 +63,19 @@ decoders. The default xarray API and field methods read level-major composites:
 - `get_coordinates()` and `to_geojson()` traverse the actual composite/time rows.
   GeoJSON has one Point feature per composite entry and valid time per coverage.
 - `to_geotiff()` raises `TypeError: Timeseries domain cannot be converted to GeoTIFF.`
-- **Unlabelled overlapping polygons remain ambiguous**: unmapped MPS has no area
-  identity, so canonical xarray / field methods reject shared cells as genuine
-  duplicates. `legacy=True`, coordinates and GeoJSON remain usable. This is a
-  gap in the guide's broad decoder claim, not a newly invented identity protocol.
-  Labels avoid the ambiguity. No collision guard is relaxed by this change.
+- **Mapping presence is the discriminator**: MPS with
+  `mars:pointCompositeIndices` is point data; MPS without it has area semantics.
+  The service always index-tags point requests, even without labels, so its point
+  MPS carries the mapping. No new wire-format element or decoder hint is added.
+- Repeated unlabelled unmapped coverages use occurrence order, not geometry, to
+  identify areas. Ordinals reset per run/member and are shared across time,
+  members and levels. Without a known run time the complete t axis groups runs.
+  Repeated labels and genuinely duplicated mapped point fields still raise.
+- **Direct-API consequence:** untagged point MPS, including older #132-era trees,
+  also decodes with area_id. Identical repeated coverages there become separate
+  areas, not duplicate errors. Review question for Adam: accept this convention,
+  or prefer an explicit polygon index in `mars:metadata` for unlabelled
+  multi-polygon requests? The latter would be a wire-format addition.
 
 Tests retain an explicitly named `multipoint_field_view` for the old MultiPoint
 decoder fixtures (including their area_id behavior). Raw MPS grouping, ordering,

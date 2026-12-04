@@ -194,7 +194,7 @@ def test_all_decoder_routes(feature, levels):
     covjson = Covjsonkit().encode("CoverageCollection", feature).from_polytope(tree)
     decoder = Covjsonkit().decode(covjson)
     ds = decoder.to_xarray()
-    assert "area_id" not in ds.coords
+    assert ds.area_id.values.tolist() == [0, 0]
     assert dict(ds.sizes) == {"step": 2, "number": 2, **({"levelist": 2} if levels else {}), "points": 2}
     assert ds["2t"].dims == ("step", "number", *(("levelist",) if levels else ()), "points")
     for ni in range(2):
@@ -279,12 +279,12 @@ def test_anoffset_and_surface_spec_references(feature, class_):
     assert [r["coordinates"] for r in covjson["referencing"]] == [["x", "y"], ["t"]]
 
 
-def test_labelled_overlap_decodes_without_area_id():
+def test_labelled_overlap_uses_labels_as_area_id():
     from test_decoder_stack_labels import labelled_polygons
 
     decoder = Covjsonkit().decode(labelled_polygons())
     ds = decoder.to_xarray()
-    assert "area_id" not in ds.coords
+    assert ds.area_id.values.tolist() == ["P", "P", "P", "Q", "Q"]
     assert ds.label.values.tolist() == ["P", "P", "P", "Q", "Q"]
     assert ds.longitude.values.tolist().count(11.5) == 2
     assert len(decoder.to_geojson()["features"]) == 10
@@ -355,14 +355,23 @@ def test_wholly_absent_member_is_omitted(feature):
     assert [c["mars:metadata"]["number"] for c in coverages] == [1]
 
 
-def test_unlabelled_overlap_existing_decoder_limitation():
+@pytest.mark.parametrize("identical", [False, True])
+def test_unlabelled_overlap_has_occurrence_area_ids(identical):
     from test_decoder_stack_labels import labelled_polygons
 
-    decoder = Covjsonkit().decode(labelled_polygons(labelled=False))
-    # No area/request identity exists in an unmapped, unlabelled MPS document.
-    # Do not silently relax the genuine-duplicate guard or invent an extension.
-    with pytest.raises(ValueError, match="genuine duplicate.*legacy=True"):
-        decoder.to_xarray()
+    decoder = Covjsonkit().decode(labelled_polygons(labelled=False, identical=identical))
+    ds = decoder.to_xarray()
+    counts = (4, 4) if identical else (3, 2)
+    assert ds.area_id.values.tolist() == [0] * counts[0] + [1] * counts[1]
+    expected = (
+        [[1.0, 2.0, 3.0, 4.0, 1.0, 2.0, 3.0, 4.0], [11.0, 12.0, 13.0, 14.0, 11.0, 12.0, 13.0, 14.0]]
+        if identical
+        else [[1.0, 2.0, 3.0, 3.0, 4.0], [11.0, 12.0, 13.0, 13.0, 14.0]]
+    )
+    np.testing.assert_array_equal(ds["2t"].values, expected)
+    assert ds.longitude.values.tolist().count(11.5) == 2
+    assert "label" not in ds.coords
+    assert len(decoder.to_field_dicts()) == 2
     assert len(decoder.to_xarray(legacy=True)) == 2
 
 
@@ -411,3 +420,61 @@ def test_class_ce_hindcast_reference_members_levels_values(feature):
                 ]
     ds = Covjsonkit().decode(covjson).to_xarray()
     assert dict(ds.sizes) == {"forecast_reference_time": 4, "step": 2, "number": 2, "levelist": 2, "points": 2}
+
+
+@pytest.mark.parametrize("labelled", [False, True])
+def test_mapped_point_mps_duplicate_keeps_guard(labelled):
+    from copy import deepcopy
+
+    from test_decoder_stack_labels import mapped_surface
+
+    covjson = mapped_surface(labelled=labelled)
+    ds = Covjsonkit().decode(covjson).to_xarray()
+    assert "area_id" not in ds.coords
+    covjson["coverages"].append(deepcopy(covjson["coverages"][0]))
+    decoder = Covjsonkit().decode(covjson)
+    with pytest.raises(ValueError, match="genuine duplicate"):
+        decoder.to_xarray()
+    with pytest.raises(ValueError, match="genuine duplicate"):
+        decoder.to_field_dicts()
+
+
+def test_untagged_direct_api_point_mps_uses_area_convention():
+    from copy import deepcopy
+
+    covjson = (
+        Covjsonkit().encode("CoverageCollection", "MultiPointSeries").from_polytope(forecast_tree([D1], steps=(0, 6)))
+    )
+    assert "mars:pointCompositeIndices" not in covjson["coverages"][0]
+    ds = Covjsonkit().decode(covjson).to_xarray()
+    assert ds.area_id.values.tolist() == [0, 0]
+    covjson["coverages"].append(deepcopy(covjson["coverages"][0]))
+    repeated = Covjsonkit().decode(covjson).to_xarray()
+    assert repeated.area_id.values.tolist() == [0, 0, 1, 1]
+    np.testing.assert_array_equal(repeated["2t"].values[:, :2], repeated["2t"].values[:, 2:])
+
+
+def test_labelled_area_duplicate_keeps_guard():
+    from copy import deepcopy
+
+    from test_decoder_stack_labels import labelled_polygons
+
+    covjson = labelled_polygons()
+    covjson["coverages"].append(deepcopy(covjson["coverages"][0]))
+    with pytest.raises(ValueError, match="genuine duplicate"):
+        Covjsonkit().decode(covjson).to_xarray()
+
+
+@pytest.mark.parametrize("labelled", [False, True])
+def test_area_ids_shared_across_runs_members_and_levels(labelled):
+    tree = forecast_tree([D1, D2], steps=(0, 6), numbers=(0, 1), levels=(850, 500))
+    for leaf in all_nodes(tree):
+        if getattr(getattr(leaf, "axis", None), "name", None) == "longitude":
+            leaf.tags.add((0, "P" if labelled else None))
+            if leaf.values[0] == 11.0:
+                leaf.tags.add((1, "Q" if labelled else None))
+    covjson = Covjsonkit().encode("CoverageCollection", "polygon").from_polytope(tree)
+    ds = Covjsonkit().decode(covjson).to_xarray()
+    assert ds.area_id.values.tolist() == (["P", "P", "Q"] if labelled else [0, 0, 1])
+    assert dict(ds.sizes) == {"forecast_reference_time": 2, "step": 2, "number": 2, "levelist": 2, "points": 3}
+    np.testing.assert_array_equal(ds["2t"].isel(points=0).values, ds["2t"].isel(points=2).values)

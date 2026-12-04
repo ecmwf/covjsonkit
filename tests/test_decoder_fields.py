@@ -165,7 +165,36 @@ def ndarray(values, axis_names=None, shape=None):
     return {"type": "NdArray", "dataType": "float", "shape": shape, "axisNames": axis_names, "values": values}
 
 
+def add_point_mps_mapping(coverage):
+    """Mark hand-written point-MPS fixtures explicitly, as tagged service output does.
+
+    Unmapped MPS now means area data. Preserve the point-fragment/collision tests
+    by giving their logical points the existing mapping, not by weakening errors.
+    """
+    composite = coverage["domain"]["axes"].get("composite")
+    if composite is None or "mars:pointCompositeIndices" in coverage:
+        return
+    names = composite["coordinates"]
+    x = next((names.index(n) for n in ("x", "longitude") if n in names), None)
+    y = next((names.index(n) for n in ("y", "latitude") if n in names), None)
+    z = next((names.index(n) for n in ("z", "levelist") if n in names), None)
+    if x is None or y is None:
+        return  # Keep intentionally invalid domains for the validation tests.
+    counts, points = {}, {}
+    for i, point in enumerate(composite["values"]):
+        cell = (point[x], point[y], point[z] if z is not None else None)
+        occurrence = counts.get(cell, 0)
+        counts[cell] = occurrence + 1
+        points.setdefault((point[x], point[y], occurrence), []).append(i)
+    mapping = list(points.values())
+    coverage["mars:pointCompositeIndices"] = mapping if z is not None else [p[0] for p in mapping]
+
+
 def collection(coverages, domain_type="MultiPoint", parameters=None):
+    # These hand-written MPS collections model point data, not area requests.
+    for coverage in coverages:
+        if coverage["domain"].get("domainType", domain_type) == "MultiPointSeries":
+            add_point_mps_mapping(coverage)
     doc = {"type": "CoverageCollection", "domainType": domain_type, "coverages": coverages}
     if parameters is not None:
         doc["parameters"] = parameters
