@@ -53,8 +53,8 @@ class TestBoundingBoxFromPolytope:
             "2t": {
                 "type": "NdArray",
                 "dataType": "float",
-                "shape": [2],
-                "axisNames": ["composite"],
+                "shape": [1, 2],
+                "axisNames": ["t", "composite"],
                 "values": [264.9, 265.1],
             }
         }
@@ -65,14 +65,13 @@ class TestBoundingBoxFromPolytope:
             "domain": "g",
             "expver": "0001",
             "levtype": "sfc",
-            "step": 0,
             "stream": "oper",
             "type": "fc",
             "number": 0,
         }
 
     def test_two_dates_two_steps_two_points(self):
-        # 2 dates × 2 steps = 4 coverages
+        # 2 dates × 2 steps = 2 series coverages
         tree = chain(TensorIndexTree(), node("class", ("od",)))
         cls = tip(tree)
 
@@ -108,19 +107,18 @@ class TestBoundingBoxFromPolytope:
         }
 
         expected = [
-            ("2025-01-01T00:00:00Z", "2025-01-01T00:00:00Z", 0, [264.9, 265.1]),
-            ("2025-01-01T00:00:00Z", "2025-01-01T06:00:00Z", 6, [270.1, 271.3]),
-            ("2025-01-02T00:00:00Z", "2025-01-02T00:00:00Z", 0, [266.0, 267.0]),
-            ("2025-01-02T00:00:00Z", "2025-01-02T06:00:00Z", 6, [272.0, 273.0]),
+            ("2025-01-01T00:00:00Z", ["2025-01-01T00:00:00Z", "2025-01-01T06:00:00Z"], [264.9, 265.1, 270.1, 271.3]),
+            ("2025-01-02T00:00:00Z", ["2025-01-02T00:00:00Z", "2025-01-02T06:00:00Z"], [266.0, 267.0, 272.0, 273.0]),
         ]
         assert len(covjson["coverages"]) == len(expected)
-        for cov, (date, valid, step, vals) in zip(covjson["coverages"], expected):
+        for cov, (date, times, vals) in zip(covjson["coverages"], expected):
             assert cov["domain"]["axes"] == {
-                "t": {"values": [valid]},
+                "t": {"values": times},
                 "composite": COMPOSITE_TWO_POINTS,
             }
             assert cov["ranges"]["2t"]["values"] == vals
-            assert cov["mars:metadata"] == {**shared_metadata, "Forecast date": date, "step": step}
+            assert cov["ranges"]["2t"]["shape"] == [2, 2]
+            assert cov["mars:metadata"] == {**shared_metadata, "Forecast date": date}
 
 
 class TestBoundingBoxFromPolytopeReforecast:
@@ -145,8 +143,8 @@ class TestBoundingBoxFromPolytopeReforecast:
             "2t": {
                 "type": "NdArray",
                 "dataType": "float",
-                "shape": [2],
-                "axisNames": ["composite"],
+                "shape": [1, 2],
+                "axisNames": ["t", "composite"],
                 "values": [264.9, 265.1],
             }
         }
@@ -189,18 +187,14 @@ class TestBoundingBoxFromPolytopeReforecast:
 
         covjson = Covjsonkit().encode("CoverageCollection", "BoundingBox").from_polytope_reforecast(tree)
 
-        expected = [
-            ("2025-07-14T06:00:00Z", [264.9, 265.1]),
-            ("2025-07-14T12:00:00Z", [270.1, 271.3]),
-        ]
-        assert len(covjson["coverages"]) == len(expected)
-        for cov, (valid, vals) in zip(covjson["coverages"], expected):
-            assert cov["domain"]["axes"] == {
-                "t": {"values": [valid]},
-                "composite": COMPOSITE_TWO_POINTS,
-            }
-            assert cov["ranges"]["2t"]["values"] == vals
-            assert cov["mars:metadata"] == EXPECTED_REFORECAST_METADATA
+        (cov,) = covjson["coverages"]
+        assert cov["domain"]["axes"] == {
+            "t": {"values": ["2025-07-14T06:00:00Z", "2025-07-14T12:00:00Z"]},
+            "composite": COMPOSITE_TWO_POINTS,
+        }
+        assert cov["ranges"]["2t"]["values"] == [264.9, 265.1, 270.1, 271.3]
+        assert cov["ranges"]["2t"]["shape"] == [2, 2]
+        assert cov["mars:metadata"] == EXPECTED_REFORECAST_METADATA
 
 
 class TestBoundingBoxEfasAnoffset:

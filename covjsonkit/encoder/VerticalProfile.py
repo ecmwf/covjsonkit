@@ -3,7 +3,9 @@ import time
 
 from .encoder import (
     Encoder,
+    add_label,
     anoffset_timedelta,
+    expand_points_by_tags,
     is_reanalysis,
     normalize_step_value,
     range_shape,
@@ -40,6 +42,7 @@ class VerticalProfile(Encoder):
         }
 
     def add_range(self, coverage, values):
+        values = self._present_values(values)
         for parameter in values.keys():
             param = self.convert_param_id_to_param(parameter)
             coverage["ranges"][param] = {}
@@ -127,10 +130,15 @@ class VerticalProfile(Encoder):
                         dv_dict,
                     )
 
-        return self.covjson
+        return self._finalize_collection()
 
     def from_polytope(self, result, date_key: str = "date") -> dict:
-        """Encode a polytope ``TensorIndexTree`` result into a VerticalProfile CoverageJSON collection."""
+        """Encode a polytope ``TensorIndexTree`` result into a VerticalProfile CoverageJSON collection.
+
+        A requested point whose values are all ``None`` is not dropped: it is emitted, in request
+        order, with its label and ``null`` range values. Only a date with no data for any point is
+        omitted (``ValueError`` if there is none left). See ``docs/TIMESERIES_LABELS.md``.
+        """
         coords = {}
         mars_metadata = {}
         range_dict = {}
@@ -158,8 +166,8 @@ class VerticalProfile(Encoder):
         coordinates = {}
 
         levels = fields["levels"]
-        if fields["param"] == 0:
-            raise ValueError("No data was returned.")
+        if fields["param"] == 0 or not fields["dates"]:
+            return self._finalize_collection()
         for para in fields["param"]:
             self.add_parameter(para)
 
@@ -193,7 +201,9 @@ class VerticalProfile(Encoder):
         logging.debug("The fields retrieved were: %s", fields)  # noqa: E501
         logging.debug("The range_dict created was: %s", range_dict)  # noqa: E501
 
-        for i, point in enumerate(range(points)):
+        entries = expand_points_by_tags(coords[fields["dates"][0]].get("tags"), points)
+
+        for i, label in entries:
             for date in fields["dates"]:
                 for num in fields["number"]:
                     val_dict = {}
@@ -224,6 +234,7 @@ class VerticalProfile(Encoder):
                         else:
                             mm["Forecast date"] = date
                             mm["step"] = normalize_step_value(step)
+                        add_label(mm, label)
                         self.add_coverage(mm, coordinates[date][i][s], val_dict[step])
 
         end = time.time()
@@ -231,7 +242,7 @@ class VerticalProfile(Encoder):
         logging.debug("Coverage creation: %s", end)  # noqa: E501
         logging.debug("Coverage creation: %s", delta)  # noqa: E501
 
-        return self.covjson
+        return self._finalize_collection()
 
     def from_polytope_reforecast(self, result) -> dict:
         """Encode reforecast/reanalysis data into a VerticalProfile collection.
@@ -248,7 +259,7 @@ class VerticalProfile(Encoder):
 
         self._set_references()
 
-        coverages, param_order = self._reforecast_coverages(result, by_step=True)
+        coverages, param_order = self._reforecast_coverages(result, by_step=True, by_tag=True)
         for para in param_order:
             self.add_parameter(para)
 
@@ -263,7 +274,7 @@ class VerticalProfile(Encoder):
                 val_dict = {para: [profile["levels"][lev].get(para) for lev in levels] for para in param_order}
                 self.add_coverage(dict(cov["meta"]), coords, val_dict)
 
-        return self.covjson
+        return self._finalize_collection()
 
     def from_polytope_month(self, result):
         coords = {}
@@ -291,8 +302,8 @@ class VerticalProfile(Encoder):
         self._set_references()
 
         levels = fields["levels"]
-        if fields["param"] == 0:
-            raise ValueError("No data was returned.")
+        if fields["param"] == 0 or not fields["dates"]:
+            return self._finalize_collection()
         for para in fields["param"]:
             self.add_parameter(para)
 
@@ -327,7 +338,9 @@ class VerticalProfile(Encoder):
         logging.debug("The fields retrieved were: %s", fields)  # noqa: E501
         logging.debug("The range_dict created was: %s", range_dict)  # noqa: E501
 
-        for i in range(points):
+        entries = expand_points_by_tags(coords[fields["dates"][0]].get("tags"), points)
+
+        for i, label in entries:
             for date in fields["dates"]:
                 for num in fields["number"]:
                     val_dict = {}
@@ -347,11 +360,12 @@ class VerticalProfile(Encoder):
                                 raise
                     mm = mars_metadata.copy()
                     mm["number"] = num
-                    mm["Forecast date"] = date
+                    mm["Forecast date"] = f"{date}-01T00:00:00Z"
+                    add_label(mm, label)
                     self.add_coverage(mm, coordinates[date][i], val_dict)
 
         end = time.time()
         logging.debug("Coverage creation: %s", end)  # noqa: E501
         logging.debug("Coverage creation takes: %s", end - start)  # noqa: E501
 
-        return self.covjson
+        return self._finalize_collection()

@@ -1,16 +1,8 @@
-import logging
-
-from .encoder import (
-    Encoder,
-    anoffset_timedelta,
-    is_reanalysis,
-    normalize_step_value,
-    range_shape,
-    valid_time,
-)
+from .area import AreaEncoder
+from .encoder import anoffset_timedelta, normalize_step_value, range_shape, valid_time
 
 
-class Shapefile(Encoder):
+class Shapefile(AreaEncoder):
     def __init__(self, type, domaintype):
         super().__init__(type, domaintype)
         self.covjson["domainType"] = "MultiPoint"
@@ -38,6 +30,7 @@ class Shapefile(Encoder):
         }
 
     def add_range(self, coverage, values):
+        values = self._present_values(values)
         for parameter in values.keys():
             param = self.convert_param_id_to_param(parameter)
             coverage["ranges"][param] = {}
@@ -121,158 +114,4 @@ class Shapefile(Encoder):
                     cov_coords["t"] = [valid_time(datetime, step, anoffset=anoffset_timedelta(mars_metadata))]
                     self.add_coverage(mars_metadata, cov_coords, dv_dict, include_z)
 
-        return self.covjson
-
-    def from_polytope(self, result, date_key: str = "date") -> dict:
-        """Encode a polytope ``TensorIndexTree`` result into a MultiPoint (Shapefile) CoverageJSON collection."""
-        coords = {}
-        mars_metadata = {}
-        range_dict = {}
-        fields = {}
-        fields["lat"] = 0
-        fields["param"] = 0
-        fields["number"] = [0]
-        fields["step"] = 0
-        fields["dates"] = []
-        fields["levels"] = [0]
-        fields["has_level_axis"] = False
-
-        self.walk_tree(result, fields, coords, mars_metadata, range_dict, date_key=date_key)
-
-        logging.debug("The values returned from walking tree: %s", range_dict)  # noqa: E501
-        logging.debug("The coordinates returned from walking tree: %s", coords)  # noqa: E501
-
-        include_z = fields["has_level_axis"]
-        self._set_references(include_z)
-
-        combined_dict = {}
-
-        for date in fields["dates"]:
-            if date not in combined_dict:
-                combined_dict[date] = {}
-            for level in fields["levels"]:
-                for num in fields["number"]:
-                    if num not in combined_dict[date]:
-                        combined_dict[date][num] = {}
-                    for para in fields["param"]:
-                        if para not in combined_dict[date][num]:
-                            combined_dict[date][num][para] = {}
-                        for s in fields["step"]:
-                            key = (date, level, num, para, s)
-                            for k, v in range_dict.items():
-                                if k == key:
-                                    if s not in combined_dict[date][num][para]:
-                                        combined_dict[date][num][para][s] = v
-                                    else:
-                                        # Concatenate arrays
-                                        combined_dict[date][num][para][s] += v
-
-        levels = fields["levels"]
-        for para in fields["param"]:
-            self.add_parameter(para)
-
-        logging.debug("The parameters added were: %s", self.parameters)  # noqa: E501
-
-        for date in coords.keys():
-            coord = coords[date]["composite"]
-            coords[date]["composite"] = []
-            for level in levels:
-                for cor in coord:
-                    if include_z:
-                        coords[date]["composite"].append([cor[1], cor[0], level])
-                    else:
-                        coords[date]["composite"].append([cor[1], cor[0]])
-
-        reanalysis = is_reanalysis(mars_metadata, date_key)
-
-        for date in combined_dict.keys():
-            for num in combined_dict[date].keys():
-                val_dict = {}
-                for step in combined_dict[date][num][self.parameters[0]].keys():
-                    val_dict[step] = {}
-                for para in combined_dict[date][num].keys():
-                    for step in combined_dict[date][num][para].keys():
-                        val_dict[step][para] = combined_dict[date][num][para][step]
-                for step in val_dict.keys():
-                    mm = mars_metadata.copy()
-                    mm["number"] = num
-                    mm["step"] = normalize_step_value(step)
-                    cov_coords = dict(coords[date])
-                    cov_coords["t"] = [valid_time(date, step, anoffset=anoffset_timedelta(mars_metadata))]
-                    if reanalysis:
-                        mm.pop("Forecast date", None)
-                        mm.pop("step", None)
-                    else:
-                        mm["Forecast date"] = date
-                    self.add_coverage(mm, cov_coords, val_dict[step], include_z)
-
-        return self.covjson
-
-    def from_polytope_month(self, result):
-        coords = {}
-        mars_metadata = {}
-        range_dict = {}
-        fields = {}
-        fields["lat"] = 0
-        fields["param"] = 0
-        fields["number"] = [0]
-        fields["years"] = []
-        fields["months"] = []
-        fields["dates"] = []
-        fields["levels"] = [0]
-        fields["has_level_axis"] = False
-
-        self.walk_tree_month(result, fields, coords, mars_metadata, range_dict)
-
-        logging.debug("The values returned from walking tree: %s", range_dict)  # noqa: E501
-        logging.debug("The coordinates returned from walking tree: %s", coords)  # noqa: E501
-
-        include_z = fields["has_level_axis"]
-        self._set_references(include_z)
-
-        levels = fields["levels"]
-        if fields["param"] == 0:
-            raise ValueError("No data was returned.")
-        for para in fields["param"]:
-            self.add_parameter(para)
-
-        logging.debug("The parameters added were: %s", self.parameters)  # noqa: E501
-
-        if not fields["dates"]:
-            raise ValueError("No year/month data was found in the result tree.")
-
-        # Build composite coordinates: expand spatial points across all levels per date.
-        coordinates = {}
-        for date in fields["dates"]:
-            t_val = f"{date}-01T00:00:00Z"
-            coordinates[date] = {}
-            coordinates[date]["composite"] = []
-            coordinates[date]["t"] = [t_val]
-            coord = coords.get(date, {}).get("composite", [])
-            for level in levels:
-                for cor in coord:
-                    if include_z:
-                        coordinates[date]["composite"].append([cor[1], cor[0], level])
-                    else:
-                        coordinates[date]["composite"].append([cor[1], cor[0]])
-
-        for num in fields["number"]:
-            val_dict = {}
-            for date in fields["dates"]:
-                for para in fields["param"]:
-                    if para not in val_dict:
-                        val_dict[para] = []
-                    for level in fields["levels"]:
-                        key = (date, level, num, para)
-                        vals = range_dict.get(key, [[]])
-                        val_dict[para].extend([item for sublist in vals for item in sublist])
-            mm = mars_metadata.copy()
-            mm["number"] = num
-            self.add_coverage(
-                mm,
-                coordinates[fields["dates"][0]] if fields["dates"] else {"composite": [], "t": []},
-                val_dict,
-                include_z,
-            )
-
-        return self.covjson
+        return self._finalize_collection()

@@ -28,8 +28,8 @@ class TestWktFromPolytope:
             "2t": {
                 "type": "NdArray",
                 "dataType": "float",
-                "shape": [2],
-                "axisNames": ["composite"],
+                "shape": [1, 2],
+                "axisNames": ["t", "composite"],
                 "values": [264.9, 265.1],
             }
         }
@@ -40,7 +40,6 @@ class TestWktFromPolytope:
             "domain": "g",
             "expver": "0001",
             "levtype": "sfc",
-            "step": 0,
             "stream": "oper",
             "type": "fc",
             "number": 0,
@@ -70,8 +69,8 @@ class TestWktFromPolytopeReforecast:
             "2t": {
                 "type": "NdArray",
                 "dataType": "float",
-                "shape": [2],
-                "axisNames": ["composite"],
+                "shape": [1, 2],
+                "axisNames": ["t", "composite"],
                 "values": [264.9, 265.1],
             }
         }

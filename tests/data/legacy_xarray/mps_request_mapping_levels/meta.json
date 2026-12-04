@@ -1,0 +1,127 @@
+{
+  "datasets": [
+    {
+      "attrs": {
+        "Forecast date": "2025-01-01T00:00:00Z",
+        "class": "od",
+        "levtype": "pl",
+        "number": 0,
+        "stream": "enfo",
+        "type": "pf"
+      },
+      "variables": {
+        "T": {
+          "attrs": {
+            "long_name": "T",
+            "type": "Parameter",
+            "units": "K"
+          },
+          "dims": [
+            "t",
+            "points",
+            "levelist"
+          ],
+          "dtype": "float64"
+        },
+        "label": {
+          "attrs": {},
+          "dims": [
+            "points"
+          ],
+          "dtype": "<U9"
+        },
+        "latitude": {
+          "attrs": {},
+          "dims": [
+            "points"
+          ],
+          "dtype": "float64"
+        },
+        "levelist": {
+          "attrs": {},
+          "dims": [
+            "levelist"
+          ],
+          "dtype": "int64"
+        },
+        "longitude": {
+          "attrs": {},
+          "dims": [
+            "points"
+          ],
+          "dtype": "float64"
+        },
+        "t": {
+          "attrs": {},
+          "dims": [
+            "t"
+          ],
+          "dtype": "datetime64[ns]"
+        }
+      }
+    },
+    {
+      "attrs": {
+        "Forecast date": "2025-01-01T00:00:00Z",
+        "class": "od",
+        "levtype": "pl",
+        "number": 1,
+        "stream": "enfo",
+        "type": "pf"
+      },
+      "variables": {
+        "T": {
+          "attrs": {
+            "long_name": "T",
+            "type": "Parameter",
+            "units": "K"
+          },
+          "dims": [
+            "t",
+            "points",
+            "levelist"
+          ],
+          "dtype": "float64"
+        },
+        "label": {
+          "attrs": {},
+          "dims": [
+            "points"
+          ],
+          "dtype": "<U9"
+        },
+        "latitude": {
+          "attrs": {},
+          "dims": [
+            "points"
+          ],
+          "dtype": "float64"
+        },
+        "levelist": {
+          "attrs": {},
+          "dims": [
+            "levelist"
+          ],
+          "dtype": "int64"
+        },
+        "longitude": {
+          "attrs": {},
+          "dims": [
+            "points"
+          ],
+          "dtype": "float64"
+        },
+        "t": {
+          "attrs": {},
+          "dims": [
+            "t"
+          ],
+          "dtype": "datetime64[ns]"
+        }
+      }
+    }
+  ],
+  "domainType": "MultiPointSeries",
+  "length": 2,
+  "return_type": "list"
+}

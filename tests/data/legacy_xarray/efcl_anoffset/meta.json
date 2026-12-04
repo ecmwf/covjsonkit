@@ -1,0 +1,55 @@
+{
+  "datasets": [
+    {
+      "attrs": {
+        "anoffset": 18,
+        "class": "ce",
+        "date": "2024-03-01",
+        "domain": "g",
+        "expver": "4321",
+        "levelist": 0,
+        "levtype": "sfc",
+        "number": 0,
+        "stream": "efcl",
+        "type": "sfo"
+      },
+      "variables": {
+        "2t": {
+          "attrs": {
+            "long_name": "2t",
+            "type": "Parameter",
+            "units": "K"
+          },
+          "dims": [
+            "t"
+          ],
+          "dtype": "float64"
+        },
+        "latitude": {
+          "attrs": {},
+          "dims": [
+            "latitude"
+          ],
+          "dtype": "float64"
+        },
+        "longitude": {
+          "attrs": {},
+          "dims": [
+            "longitude"
+          ],
+          "dtype": "float64"
+        },
+        "t": {
+          "attrs": {},
+          "dims": [
+            "t"
+          ],
+          "dtype": "datetime64[ns]"
+        }
+      }
+    }
+  ],
+  "domainType": "PointSeries",
+  "length": 1,
+  "return_type": "Dataset"
+}

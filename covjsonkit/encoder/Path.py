@@ -42,6 +42,7 @@ class Path(Encoder):
         }
 
     def add_range(self, coverage, values):
+        values = self._present_values(values)
         for parameter in values.keys():
             param = self.convert_param_id_to_param(parameter)
             coverage["ranges"][param] = {}
@@ -126,7 +127,7 @@ class Path(Encoder):
                     self.add_coverage(mars_metadata, coords, dv_dict, include_z)
 
         # Return the generated CoverageJSON
-        return self.covjson
+        return self._finalize_collection()
 
     def from_polytope(self, result, date_key: str = "date") -> dict:
         """Encode a polytope ``TensorIndexTree`` result into a Trajectory (Path) CoverageJSON collection."""
@@ -245,7 +246,7 @@ class Path(Encoder):
                     mm["Forecast date"] = date
                 self.add_coverage(mm, coords[date], val_dict, include_z)
 
-        return self.covjson
+        return self._finalize_collection()
 
     def from_polytope_reforecast(self, result) -> dict:
         """Encode reforecast/reanalysis data into a Trajectory collection.
@@ -277,7 +278,7 @@ class Path(Encoder):
             meta.pop("levelist", None)
             self.add_coverage(meta, {"composite": composite}, val_dict, include_z)
 
-        return self.covjson
+        return self._finalize_collection()
 
     def from_polytope_month(self, result):
         coords = {}
@@ -320,13 +321,13 @@ class Path(Encoder):
                         if len(fields["levels"]) != 1:
                             for lev in fields["levels"]:
                                 for cor in coord[int(start_idx) : int(end_idx)]:
-                                    coords[date]["composite"].append([date, cor[1], cor[0], lev])
+                                    coords[date]["composite"].append([f"{date}-01T00:00:00Z", cor[1], cor[0], lev])
                         else:
                             for cor in coord[int(start_idx) : int(end_idx)]:
-                                coords[date]["composite"].append([date, cor[1], cor[0], level])
+                                coords[date]["composite"].append([f"{date}-01T00:00:00Z", cor[1], cor[0], level])
                     else:
                         for cor in coord[int(start_idx) : int(end_idx)]:
-                            coords[date]["composite"].append([date, cor[1], cor[0]])
+                            coords[date]["composite"].append([f"{date}-01T00:00:00Z", cor[1], cor[0]])
                     start_idx = end_idx
 
         logging.debug("The coordinates returned from walking tree: %s", coords)
@@ -340,21 +341,19 @@ class Path(Encoder):
         logging.debug("The fields retrieved were: %s", fields)
         logging.debug("The range_dict created was: %s", range_dict)
 
-        for date in fields["dates"]:
-            for num in fields["number"]:
-                val_dict = {}
-                for para in fields["param"]:
-                    if para not in val_dict:
-                        val_dict[para] = []
-                    for level in fields["l"]:
+        trajectory = {"composite": [point for date in fields["dates"] for point in coords[date]["composite"]]}
+        for num in fields["number"]:
+            val_dict = {}
+            for para in fields["param"]:
+                val_dict[para] = []
+                for date in fields["dates"]:
+                    for level in dict.fromkeys(fields["l"]):
                         key = (date, level, num, para)
-                        if key in range_dict:
-                            vals = range_dict[key]
-                            val_dict[para].extend([item for sublist in vals for item in sublist])
-                mm = mars_metadata.copy()
-                mm["number"] = num
-                if "levelist" in mm:
-                    del mm["levelist"]
-                self.add_coverage(mm, coords[date], val_dict, include_z)
+                        vals = range_dict.get(key, [])
+                        val_dict[para].extend(item for sublist in vals for item in sublist)
+            mm = mars_metadata.copy()
+            mm["number"] = num
+            mm.pop("levelist", None)
+            self.add_coverage(mm, trajectory, val_dict, include_z)
 
-        return self.covjson
+        return self._finalize_collection()
