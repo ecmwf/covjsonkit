@@ -548,7 +548,12 @@ class Encoder(ABC):
         # self.covjson = self.pydantic_coverage.model_dump_json(exclude_none=True, indent=4)
         return orjson.dumps(self.covjson)
 
-    def walk_tree(
+    def walk_tree(self, tree, fields, coords, mars_metadata, range_dict, date_key="date"):
+        self._walk_tree(tree, fields, coords, mars_metadata, range_dict, date_key)
+        present_dates = {key[0] for key in range_dict}
+        fields["dates"] = [date for date in fields["dates"] if date in present_dates]
+
+    def _walk_tree(
         self,
         tree,
         fields: dict[str, Any],
@@ -653,15 +658,7 @@ class Encoder(ABC):
             """
             points = [(lat, float(lon)) for lat, lon in points]
             if all(val is None for val in result):
-                fields["dates"] = fields["dates"][:-1]
-                for date in fields["dates"]:
-                    for level in fields["levels"]:
-                        for num in fields["number"]:
-                            for para in fields["param"]:
-                                for s in fields["step"]:
-                                    key = create_composite_key(date, level, num, para, s)
-                                    if key in range_dict:
-                                        del range_dict[key]
+                return
             else:
                 result = [number_or_none(val) for val in result]
                 level_len = len(result) / len(fields["levels"])
@@ -715,7 +712,7 @@ class Encoder(ABC):
                         if "s" in fields:
                             fields["s"].extend(result)
 
-                self.walk_tree(child, fields, coords, mars_metadata, range_dict, date_key=date_key)
+                self._walk_tree(child, fields, coords, mars_metadata, range_dict, date_key=date_key)
         else:
             emit_leaf([(fields["lat"], lon) for lon in tree.values], tree.result)
 

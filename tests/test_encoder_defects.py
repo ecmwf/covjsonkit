@@ -4,7 +4,7 @@ import json
 
 import numpy as np
 import pytest
-from conftest import forecast_tree
+from conftest import chain, forecast_tree, node
 
 from covjsonkit.api import Covjsonkit
 
@@ -16,3 +16,23 @@ def test_bitmap_nan_is_json_null(feature):
     values = [v for cov in result["coverages"] for v in cov["ranges"]["2t"]["values"]]
     assert values == [None, 2.0]
     json.dumps(result, allow_nan=False)
+
+
+def field_point(lat, lon, values):
+    leaf = node("longitude", (lon,))
+    leaf.result = values
+    return chain(node("latitude", (lat,)), leaf)
+
+
+@pytest.mark.parametrize("feature", ["BoundingBox", "Circle", "Frame", "Polygon"])
+def test_missing_last_date_keeps_previous_date(feature):
+    tree = forecast_tree([(48.0, 11.0, [1.0])])
+    missing = forecast_tree(
+        [(48.0, 11.0, [None])], date=np.datetime64("2025-01-02T00:00:00"), point_factory=field_point
+    )
+    tree.children[0].add_child(missing.children[0].children[0])
+    result = Covjsonkit().encode("CoverageCollection", feature).from_polytope(tree)
+    assert len(result["coverages"]) == 1
+    coverage = result["coverages"][0]
+    assert coverage["domain"]["axes"]["t"]["values"] == ["2025-01-01T00:00:00Z"]
+    assert coverage["ranges"]["2t"]["values"] == [1.0]
