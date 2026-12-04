@@ -42,6 +42,7 @@ class Grid(Encoder):
         coverage["domain"]["axes"] = axes
 
     def add_range(self, coverage, values, include_z=False):
+        values = self._present_values(values)
         axis_names = ["t", "z", "y", "x"] if include_z else ["t", "y", "x"]
         for parameter in values.keys():
             param = self.convert_param_id_to_param(parameter)

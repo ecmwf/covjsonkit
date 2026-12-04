@@ -36,3 +36,21 @@ def test_missing_last_date_keeps_previous_date(feature):
     coverage = result["coverages"][0]
     assert coverage["domain"]["axes"]["t"]["values"] == ["2025-01-01T00:00:00Z"]
     assert coverage["ranges"]["2t"]["values"] == [1.0]
+
+
+@pytest.mark.parametrize("feature", ["BoundingBox", "Circle", "Frame", "Polygon"])
+def test_missing_parameter_range_is_omitted(feature):
+    tree = forecast_tree([(48.0, 11.0, [1.0, None])], point_factory=field_point)
+    current = tree
+    while current.children:
+        current = current.children[0]
+        if current.axis.name == "param":
+            current.values = ("167", "228")
+    result = Covjsonkit().encode("CoverageCollection", feature).from_polytope(tree)
+    assert list(result["coverages"][0]["ranges"]) == ["2t"]
+
+
+def test_all_bitmap_missing_field_keeps_its_range():
+    tree = forecast_tree([(48.0, 11.0, [np.nan])])
+    result = Covjsonkit().encode("CoverageCollection", "BoundingBox").from_polytope(tree)
+    assert result["coverages"][0]["ranges"]["2t"]["values"] == [None]

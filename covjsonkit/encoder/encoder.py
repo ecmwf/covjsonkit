@@ -548,6 +548,15 @@ class Encoder(ABC):
         # self.covjson = self.pydantic_coverage.model_dump_json(exclude_none=True, indent=4)
         return orjson.dumps(self.covjson)
 
+    @staticmethod
+    def _present_values(values):
+        """Omit absent fields, but retain bitmap-missing fields as null arrays."""
+        return {
+            parameter: [number_or_none(value) for value in data]
+            for parameter, data in values.items()
+            if any(value is not None for value in data)
+        }
+
     def walk_tree(self, tree, fields, coords, mars_metadata, range_dict, date_key="date"):
         self._walk_tree(tree, fields, coords, mars_metadata, range_dict, date_key)
         present_dates = {key[0] for key in range_dict}
@@ -660,7 +669,7 @@ class Encoder(ABC):
             if all(val is None for val in result):
                 return
             else:
-                result = [number_or_none(val) for val in result]
+                result = [float(val) if val is not None else None for val in result]
                 level_len = len(result) / len(fields["levels"])
                 num_len = level_len / len(fields["number"])
                 para_len = num_len / len(fields["param"])
@@ -800,7 +809,7 @@ class Encoder(ABC):
                                     if key in range_dict:
                                         del range_dict[key]
             else:
-                result = [number_or_none(val) for val in result]
+                result = [float(val) if val is not None else None for val in result]
                 level_len = len(result) / len(fields["levels"])
                 num_len = level_len / len(fields["number"])
                 para_len = num_len / len(fields["param"])
@@ -927,7 +936,7 @@ class Encoder(ABC):
                                     if key in range_dict:
                                         del range_dict[key]
             else:
-                result = [number_or_none(val) for val in result]
+                result = [float(val) if val is not None else None for val in result]
                 date_len = len(result) / len(fields["dates"])
                 level_len = date_len / len(fields["levels"])
                 para_len = level_len / len(fields["param"])
@@ -1089,7 +1098,7 @@ class Encoder(ABC):
                                 if rkey in range_dict:
                                     del range_dict[rkey]
             else:
-                result = [number_or_none(val) for val in result]
+                result = [float(val) if val is not None else None for val in result]
 
                 n_dates = len(leaf_dates)
                 n_levels = len(fields["levels"])
@@ -1344,7 +1353,7 @@ class Encoder(ABC):
             if para not in param_order:
                 param_order.append(para)
             entry = (valid, float(rec["latitude"]), float(rec["longitude"]), level)
-            coverages[key]["entries"].setdefault(entry, {})[para] = number_or_none(rec["__value__"])
+            coverages[key]["entries"].setdefault(entry, {})[para] = float(rec["__value__"])
 
         if not coverages:
             raise ValueError("No data was returned.")
