@@ -17,7 +17,7 @@ class TestPointSeriesXarray:
 
     def test_to_xarray(self):
         decoder_obj = Covjsonkit().decode(self.test_covjson)
-        ds = decoder_obj.to_xarray()
+        ds = decoder_obj.to_xarray(legacy=True)
         assert len(ds) == 2
         assert ds[0].latitude.values[0] == -0.035149384216
         assert ds[0].longitude.values[0] == 0.981308411215
@@ -29,7 +29,7 @@ class TestPointSeriesXarray:
 
     def test_from_xarray(self):
         decoder_obj = Covjsonkit().decode(self.test_covjson_xyz)
-        ds = decoder_obj.to_xarray()
+        ds = decoder_obj.to_xarray(legacy=True)
 
         encoder_obj = Covjsonkit().encode("CoverageCollection", "PointSeries")
         covjson_result = encoder_obj.from_xarray(ds)

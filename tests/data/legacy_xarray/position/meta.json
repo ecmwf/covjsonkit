@@ -1,0 +1,137 @@
+{
+  "datasets": [
+    {
+      "attrs": {
+        "Forecast date": "2025-01-01T00:00:00Z",
+        "class": "od",
+        "domain": "g",
+        "expver": "0001",
+        "levelist": 0,
+        "levtype": "sfc",
+        "number": 0,
+        "stream": "oper",
+        "type": "fc"
+      },
+      "variables": {
+        "2t": {
+          "attrs": {
+            "long_name": "2t",
+            "type": "Parameter",
+            "units": "K"
+          },
+          "dims": [
+            "latitude",
+            "longitude",
+            "number",
+            "datetime",
+            "t"
+          ],
+          "dtype": "float64"
+        },
+        "datetime": {
+          "attrs": {},
+          "dims": [
+            "datetime"
+          ],
+          "dtype": "<U20"
+        },
+        "latitude": {
+          "attrs": {},
+          "dims": [
+            "latitude"
+          ],
+          "dtype": "float64"
+        },
+        "longitude": {
+          "attrs": {},
+          "dims": [
+            "longitude"
+          ],
+          "dtype": "float64"
+        },
+        "number": {
+          "attrs": {},
+          "dims": [
+            "number"
+          ],
+          "dtype": "int64"
+        },
+        "t": {
+          "attrs": {},
+          "dims": [
+            "t"
+          ],
+          "dtype": "datetime64[ns]"
+        }
+      }
+    },
+    {
+      "attrs": {
+        "Forecast date": "2025-01-01T00:00:00Z",
+        "class": "od",
+        "domain": "g",
+        "expver": "0001",
+        "levelist": 0,
+        "levtype": "sfc",
+        "number": 0,
+        "stream": "oper",
+        "type": "fc"
+      },
+      "variables": {
+        "2t": {
+          "attrs": {
+            "long_name": "2t",
+            "type": "Parameter",
+            "units": "K"
+          },
+          "dims": [
+            "latitude",
+            "longitude",
+            "number",
+            "datetime",
+            "t"
+          ],
+          "dtype": "float64"
+        },
+        "datetime": {
+          "attrs": {},
+          "dims": [
+            "datetime"
+          ],
+          "dtype": "<U20"
+        },
+        "latitude": {
+          "attrs": {},
+          "dims": [
+            "latitude"
+          ],
+          "dtype": "float64"
+        },
+        "longitude": {
+          "attrs": {},
+          "dims": [
+            "longitude"
+          ],
+          "dtype": "float64"
+        },
+        "number": {
+          "attrs": {},
+          "dims": [
+            "number"
+          ],
+          "dtype": "int64"
+        },
+        "t": {
+          "attrs": {},
+          "dims": [
+            "t"
+          ],
+          "dtype": "datetime64[ns]"
+        }
+      }
+    }
+  ],
+  "domainType": "PointSeries",
+  "length": 2,
+  "return_type": "list"
+}

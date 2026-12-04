@@ -1,0 +1,2 @@
+# the repository ignores *.nc; these netCDF files are the pinned legacy to_xarray() outputs
+!*.nc

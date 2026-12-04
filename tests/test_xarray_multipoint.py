@@ -15,7 +15,7 @@ class TestMultipointXarray:
 
     def test_to_xarray(self):
         decoder_obj = Covjsonkit().decode(self.test_covjson)
-        ds = decoder_obj.to_xarray()
+        ds = decoder_obj.to_xarray(legacy=True)
         assert ds.latitude.values[0] == 0.035149384216
         assert ds.longitude.values[0] == 0.0
         assert len(ds.number.values) == 2
@@ -25,7 +25,7 @@ class TestMultipointXarray:
 
     def test_from_xarray(self):
         decoder_obj = Covjsonkit().decode(self.test_covjson)
-        ds = decoder_obj.to_xarray()
+        ds = decoder_obj.to_xarray(legacy=True)
 
         encoder_obj = Covjsonkit().encode("CoverageCollection", "BoundingBox")
         covjson_result = encoder_obj.from_xarray(ds)
@@ -63,7 +63,7 @@ class TestMultipointXarray:
             cov["ranges"]["t"] = cov["ranges"]["2t"].copy()
 
         decoder_obj = Covjsonkit().decode(self.test_covjson)
-        ds = decoder_obj.to_xarray()
+        ds = decoder_obj.to_xarray(legacy=True)
 
         # Param 't' should be in data_vars (no collision with 'datetimes' dim)
         assert "t" in ds.data_vars, f"Expected 't' in data_vars, got {list(ds.data_vars)}"
