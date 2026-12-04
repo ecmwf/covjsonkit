@@ -45,6 +45,10 @@ class TimeSeries(Encoder):
         self.covjson["coverages"] = []
 
     def add_coverage(self, mars_metadata, coords, values, include_z=False):
+        coords = dict(coords)
+        coords["t"], values = self._present_times(coords["t"], values)
+        if not coords["t"]:
+            return
         new_coverage = {}
         new_coverage["mars:metadata"] = {}
         new_coverage["type"] = "Coverage"
@@ -105,6 +109,10 @@ class TimeSeries(Encoder):
             levels: the level values (``include_z`` only) crossed with every point;
                 all levels live in this one coverage.
         """
+        width = len(points) * (len(levels) if include_z else 1)
+        t_values, values = self._present_times(t_values, values, width)
+        if not t_values:
+            return
         new_coverage = {
             "mars:metadata": {},
             "type": "Coverage",
@@ -393,6 +401,9 @@ class TimeSeries(Encoder):
             self.add_parameter(para)
 
         logging.debug("The parameters added were: %s", self.parameters)  # noqa: E501
+
+        if not fields["dates"]:
+            return self._finalize_collection()
 
         # Reanalysis code path: collapse all hdates for a point into a single
         # coverage. Strictly limited to class=ce, stream=efcl over the hdate axis
@@ -716,11 +727,13 @@ class TimeSeries(Encoder):
             """Return ``(t_values, val_dict)`` for one accumulated coverage."""
             params = cov["params"]
             paras = list(params.keys())
-            reference = params[paras[0]]
-            # Stable sort by valid-time; ties preserve insertion order.
-            order = sorted(range(len(reference)), key=lambda i: reference[i][0])
-            t_values = [iso_utc(reference[i][0]) for i in order]
-            val_dict = {para: [params[para][i][1] for i in order] for para in paras}
+            by_slot = {}
+            for para in paras:
+                slots = self._time_slots([stamp for stamp, _value in params[para]])
+                by_slot[para] = dict(zip(slots, [value for _stamp, value in params[para]]))
+            slots = sorted({slot for values in by_slot.values() for slot in values})
+            t_values = [iso_utc(stamp) for stamp, _occurrence in slots]
+            val_dict = {para: [by_slot[para].get(slot) for slot in slots] for para in paras}
             return t_values, val_dict
 
         # Emit-time output-shape decision: a single spatial point stays a
@@ -780,21 +793,21 @@ class TimeSeries(Encoder):
                         f"group {gkey} is missing {len(cells) - len(present)} point(s)."
                     )
                 first_cov = coverages[members[present[0]]]
-                t_values, first_vals = series_of(first_cov)
+                cell_series = {cell: series_of(coverages[members[cell]]) for cell in present}
+                slots = sorted({slot for times, _values in cell_series.values() for slot in self._time_slots(times)})
+                t_values = [stamp for stamp, _occurrence in slots]
+                parameters = [para for para in param_order if any(para in values for _times, values in cell_series.values())]
                 per_cell = []
                 for cell in cells:
-                    if cell not in members:
-                        # Missing (point, level) cell: null series on the shared t-axis.
-                        per_cell.append({para: [None] * len(t_values) for para in first_vals})
-                        continue
-                    t_p, vals_p = series_of(coverages[members[cell]])
-                    if t_p != t_values or set(vals_p) != set(first_vals):
-                        raise ValueError(
-                            "MultiPointSeries requires every point to share the same valid-times and parameters."
-                        )
-                    per_cell.append(vals_p)
+                    times, values = cell_series.get(cell, ([], {}))
+                    per_cell.append(
+                        {
+                            para: [dict(zip(self._time_slots(times), values.get(para, []))).get(slot) for slot in slots]
+                            for para in parameters
+                        }
+                    )
                 val_dict = {}
-                for para in first_vals:
+                for para in parameters:
                     # Row-major [t, composite]: t outer, composite (point-major, level) inner.
                     val_dict[para] = [vals[para][ti] for ti in range(len(t_values)) for vals in per_cell]
                 pts = [[lon, lat] for lat, lon in point_order]

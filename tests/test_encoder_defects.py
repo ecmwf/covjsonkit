@@ -168,3 +168,39 @@ def test_position_coverages_are_number_then_level():
         (0, 500), (0, 850), (1, 500), (1, 850)
     ]
     assert [c["ranges"]["2t"]["values"] for c in result["coverages"]] == [[1.0], [3.0], [2.0], [4.0]]
+
+
+@pytest.mark.parametrize("feature", ["PointSeries", "Position", "MultiPointSeries"])
+def test_series_omits_absent_instants_and_pads_missing_parameters(feature):
+    tree = forecast_tree(
+        [(48.0, 11.0, [1.0, None, None, None, None, 4.0])],
+        step=(0, 6, 12),
+        point_factory=field_point,
+    )
+    current = tree
+    while current.axis.name != "param":
+        current = current.children[0]
+    current.values = ("167", "228")
+    result = Covjsonkit().encode("CoverageCollection", feature).from_polytope(tree)
+    coverage = result["coverages"][0]
+    assert coverage["domain"]["axes"]["t"]["values"] == ["2025-01-01T00:00:00Z", "2025-01-01T12:00:00Z"]
+    assert coverage["ranges"]["2t"]["values"] == [1.0, None]
+    assert coverage["ranges"]["tp"]["values"] == [None, 4.0]
+
+
+def test_reforecast_series_aligns_sparse_parameters_by_time():
+    tree = reforecast_separate_datetime_tree(
+        [(48.0, 11.0, [1.0, None, None, 4.0])],
+        (np.datetime64("2025-01-01"),),
+        (np.timedelta64(0, "h"), np.timedelta64(12, "h")),
+        point_factory=field_point,
+    )
+    current = tree
+    while current.axis.name != "param":
+        current = current.children[0]
+    current.values = ("167", "228")
+    result = Covjsonkit().encode("CoverageCollection", "PointSeries").from_polytope_reforecast(tree)
+    coverage = result["coverages"][0]
+    assert coverage["domain"]["axes"]["t"]["values"] == ["2025-01-01T00:00:00Z", "2025-01-01T12:00:00Z"]
+    assert coverage["ranges"]["2t"]["values"] == [1.0, None]
+    assert coverage["ranges"]["tp"]["values"] == [None, 4.0]

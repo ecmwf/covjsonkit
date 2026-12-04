@@ -549,6 +549,32 @@ class Encoder(ABC):
         # self.covjson = self.pydantic_coverage.model_dump_json(exclude_none=True, indent=4)
         return orjson.dumps(self.covjson)
 
+    @staticmethod
+    def _time_slots(times):
+        """Identify repeated valid times by occurrence without losing any field."""
+        counts = {}
+        slots = []
+        for stamp in times:
+            occurrence = counts.get(stamp, 0)
+            slots.append((stamp, occurrence))
+            counts[stamp] = occurrence + 1
+        return slots
+
+    @staticmethod
+    def _present_times(times, values, width=1):
+        """Drop instants with no field; retain null cells where other fields exist."""
+        if any(isinstance(data, dict) for data in values.values()):
+            return times, values
+        keep = [
+            index
+            for index in range(len(times))
+            if any(value is not None for data in values.values() for value in data[index * width : (index + 1) * width])
+        ]
+        return [times[index] for index in keep], {
+            parameter: [value for index in keep for value in data[index * width : (index + 1) * width]]
+            for parameter, data in values.items()
+        }
+
     def _finalize_collection(self):
         """Declare only parameters which occur in an emitted coverage, in tree order."""
         present = {parameter for coverage in self.covjson["coverages"] for parameter in coverage["ranges"]}
@@ -560,7 +586,7 @@ class Encoder(ABC):
     def _present_values(values):
         """Omit absent fields, but retain bitmap-missing fields as null arrays."""
         return {
-            parameter: [number_or_none(value) for value in data]
+            parameter: data if isinstance(data, dict) else [number_or_none(value) for value in data]
             for parameter, data in values.items()
             if any(value is not None for value in data)
         }

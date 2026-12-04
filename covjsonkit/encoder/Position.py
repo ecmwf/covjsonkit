@@ -11,6 +11,10 @@ class Position(Encoder):
         self.covjson["coverages"] = []
 
     def add_coverage(self, mars_metadata, coords, values, include_z=False):
+        coords = dict(coords)
+        coords["t"], values = self._present_times(coords["t"], values)
+        if not coords["t"]:
+            return
         new_coverage = {}
         new_coverage["mars:metadata"] = {}
         new_coverage["type"] = "Coverage"
