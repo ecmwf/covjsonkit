@@ -212,8 +212,8 @@ class Position(Encoder):
 
         for i, point in enumerate(range(points)):
             for date in fields["dates"]:
-                for level in fields["levels"]:
-                    for num in fields["number"]:
+                for num in fields["number"]:
+                    for level in fields["levels"]:
                         val_dict = {}
                         for para in fields["param"]:
                             val_dict[para] = []

@@ -153,3 +153,18 @@ def test_reforecast_multipoint_composite_is_level_major():
         [11.0, 48.0, 500], [12.0, 50.0, 500], [11.0, 48.0, 850], [12.0, 50.0, 850]
     ]
     assert coverage["ranges"]["2t"]["values"] == [1.0, 3.0, 2.0, 4.0]
+
+
+def test_position_coverages_are_number_then_level():
+    tree = forecast_tree([(48.0, 11.0, [1.0, 2.0, 3.0, 4.0])])
+    current = tree
+    while current.axis.name != "param":
+        current = current.children[0]
+    child = current.children[0]
+    current.children.remove(child)
+    current.add_child(chain(node("levelist", (500, 850)), node("number", (0, 1)), child))
+    result = Covjsonkit().encode("CoverageCollection", "Position").from_polytope(tree)
+    assert [(c["mars:metadata"]["number"], c["mars:metadata"]["levelist"]) for c in result["coverages"]] == [
+        (0, 500), (0, 850), (1, 500), (1, 850)
+    ]
+    assert [c["ranges"]["2t"]["values"] for c in result["coverages"]] == [[1.0], [3.0], [2.0], [4.0]]
