@@ -386,3 +386,28 @@ def test_optional_earthkit_fieldlist_matches_fields(feature, levels):
     assert len(fieldlist) == len(fields) == 8 * len(levels or [0])
     for field, earthkit_field in zip(fields, fieldlist):
         np.testing.assert_allclose(field["values"], earthkit_field.to_numpy().ravel())
+
+
+@pytest.mark.parametrize("feature", FEATURES)
+def test_class_ce_hindcast_reference_members_levels_values(feature):
+    tree = separate_tree((H1, H2), TIMES, steps=(0, 6), params=("167", "130"), numbers=(0, 1), levels=(850, 500))
+    for node in all_nodes(tree):
+        if getattr(getattr(node, "axis", None), "name", None) == "stream":
+            node.values = ("enfh",)
+    covjson = Covjsonkit().encode("CoverageCollection", feature).from_polytope_reforecast(tree)
+    coverages = _series(covjson)
+    assert len(coverages) == 8
+    assert [(c["mars:metadata"]["Forecast date"], c["mars:metadata"]["number"]) for c in coverages] == [
+        (valid(hdate, hour), member) for hdate in (H1, H2) for hour in (0, 12) for member in (0, 1)
+    ]
+    for hi in range(2):
+        for ti, hour in enumerate((0, 12)):
+            for ni in range(2):
+                c = coverages[hi * 4 + ti * 2 + ni]
+                assert c["domain"]["axes"]["t"]["values"] == [valid((H1, H2)[hi], hour + s) for s in (0, 6)]
+                assert "hdate" not in c["mars:metadata"] and "time" not in c["mars:metadata"]
+                assert c["ranges"]["2t"]["values"] == [
+                    value(pi, hi, li, ni, 0, si, ti) for si in range(2) for li in range(2) for pi in range(2)
+                ]
+    ds = Covjsonkit().decode(covjson).to_xarray()
+    assert dict(ds.sizes) == {"forecast_reference_time": 4, "step": 2, "number": 2, "levelist": 2, "points": 2}
