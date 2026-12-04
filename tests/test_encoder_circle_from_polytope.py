@@ -39,8 +39,8 @@ class TestCircleFromPolytope:
             "2t": {
                 "type": "NdArray",
                 "dataType": "float",
-                "shape": [3],
-                "axisNames": ["composite"],
+                "shape": [1, 3],
+                "axisNames": ["t", "composite"],
                 "values": [264.9, 265.5, 266.1],
             }
         }
@@ -51,7 +51,6 @@ class TestCircleFromPolytope:
             "domain": "g",
             "expver": "0001",
             "levtype": "sfc",
-            "step": 0,
             "stream": "oper",
             "type": "fc",
             "number": 0,
@@ -80,8 +79,8 @@ class TestCircleFromPolytopeReforecast:
             "2t": {
                 "type": "NdArray",
                 "dataType": "float",
-                "shape": [3],
-                "axisNames": ["composite"],
+                "shape": [1, 3],
+                "axisNames": ["t", "composite"],
                 "values": [264.9, 265.5, 266.1],
             }
         }

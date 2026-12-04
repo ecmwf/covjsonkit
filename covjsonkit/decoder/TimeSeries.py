@@ -1,6 +1,5 @@
 import numpy as np
 import pandas as pd
-
 import xarray as xr
 
 from .decoder import Decoder, nulls_as_nan
@@ -44,7 +43,7 @@ class TimeSeries(Decoder):
         for parameter in self.parameters:
             values[parameter] = []
             for range in self.ranges:
-                values[parameter].append(range[parameter]["values"])
+                values[parameter].append(range.get(parameter, {}).get("values", []))
         return values
 
     def get_coordinates(self):
@@ -86,6 +85,9 @@ class TimeSeries(Decoder):
         fct = ts[0]
         num = self.mars_metadata[ind]["number"] if "number" in self.mars_metadata[ind] else 0
         for param in self.parameters:
+            if param not in self.ranges[ind]:
+                coord_dict[param].append([])
+                continue
             coords = []
             for t in ts:
                 for lon, lat, level in zip(lons, lats, levels):
@@ -396,7 +398,7 @@ class TimeSeries(Decoder):
             grid = self._points_levels_grid(longitude, latitude, levels) if has_levels else None
 
             dataarraydict = {}
-            for parameter in self.parameters:
+            for parameter in coverage["ranges"]:
                 flat = coverage["ranges"][parameter]["values"]
                 # Reshape row-major [t, composite] -> nested [t][composite].
                 arr = [flat[j * n_c : (j + 1) * n_c] for j in range(n_t)]

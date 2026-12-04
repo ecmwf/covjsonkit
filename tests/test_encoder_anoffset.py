@@ -55,14 +55,11 @@ def test_multipoint_anoffset_shifts_valid_time(feature):
     points = [(50.7, 7.1, [1.0, 2.0]), (50.8, 7.2, [3.0, 4.0])]
     tree = forecast_separate_datetime_tree(points, T00, step=(6, 12), anoffset=(90,), type_="sfo")
     covjson = _encode(feature, tree)
-    seen = [
-        (c["mars:metadata"]["Forecast date"], c["mars:metadata"]["step"], c["domain"]["axes"]["t"]["values"])
-        for c in covjson["coverages"]
-    ]
-    assert seen == [
-        ("2026-05-01T00:00:00Z", 6, ["2026-04-27T12:00:00Z"]),
-        ("2026-05-01T00:00:00Z", 12, ["2026-04-27T18:00:00Z"]),
-    ]
+    (coverage,) = covjson["coverages"]
+    assert coverage["mars:metadata"]["Forecast date"] == "2026-05-01T00:00:00Z"
+    assert "step" not in coverage["mars:metadata"]
+    assert coverage["domain"]["axes"]["t"]["values"] == ["2026-04-27T12:00:00Z", "2026-04-27T18:00:00Z"]
+    assert coverage["ranges"]["dis06"]["values"] == [1.0, 3.0, 2.0, 4.0]
     assert all(c["mars:metadata"]["anoffset"] == 90 for c in covjson["coverages"])
 
 

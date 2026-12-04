@@ -1,13 +1,14 @@
-"""Tests for labels on MultiPoint (area) features: polygon (Wkt), bounding box, circle, frame, shapefile.
+"""Labels on area MultiPointSeries: polygon, bounding box, circle, frame, shapefile.
 
-polytope-mars tags every requested area as ``(index, label)``. The MultiPoint encoders emit one
-coverage per area per (date, number, step), in request order, holding only that area's points;
-a point inside several areas appears in each. ``mars:metadata.label`` is set only when a label was
-requested, and trees without tags give the same output as before.
+Polytope tags each requested area as (index, label). One coverage holds a run's
+steps for each member/polygon; overlap is duplicated and labels are optional.
+Coverage order is run, member, polygon. Explicit MultiPoint decoder tests below
+use a named field projection to keep their old decoder fixtures meaningful.
 """
 
 import numpy as np
 import pytest
+from area_mps_reference import multipoint_field_view
 from conftest import (
     chain,
     make_point,
@@ -125,15 +126,14 @@ class TestAreaEncoders:
     def test_one_coverage_per_area(self, kind):
         covjson = encode(kind, area_tree(TAGS))
         assert summary(covjson) == [
-            ("P", 0, [(11.0, 48.0), (11.1, 48.0), (11.5, 49.0)], [1.0, 2.0, 3.0]),
-            ("Q", 0, [(11.5, 49.0), (12.0, 50.0)], [3.0, 4.0]),
+            ("P", None, [(11.0, 48.0), (11.1, 48.0), (11.5, 49.0)], [1.0, 2.0, 3.0]),
+            ("Q", None, [(11.5, 49.0), (12.0, 50.0)], [3.0, 4.0]),
         ]
 
-    def test_request_order_then_steps(self, kind):
+    def test_steps_share_one_coverage_per_area(self, kind):
         covjson = encode(kind, area_tree(TAGS, step=(0, 6)))
-        assert [(label, step) for label, step, _, _ in summary(covjson)] == [("P", 0), ("P", 6), ("Q", 0), ("Q", 6)]
-        # Second step of P: row48 cells [11, 12], row49 [13]
-        assert summary(covjson)[1][3] == [11.0, 12.0, 13.0]
+        assert [(label, step) for label, step, _, _ in summary(covjson)] == [("P", None), ("Q", None)]
+        assert summary(covjson)[0][3] == [1.0, 2.0, 3.0, 11.0, 12.0, 13.0]
 
     def test_unlabelled_same_output(self, kind):
         unlabelled = {"row48": {(0, None)}, "row49": {(0, None), (1, None)}, "row50": {(1, None)}}
@@ -144,7 +144,7 @@ class TestAreaEncoders:
 
     def test_untagged_unchanged(self, kind):
         assert summary(encode(kind, area_tree({}))) == [
-            (None, 0, [(11.0, 48.0), (11.1, 48.0), (11.5, 49.0), (12.0, 50.0)], [1.0, 2.0, 3.0, 4.0]),
+            (None, None, [(11.0, 48.0), (11.1, 48.0), (11.5, 49.0), (12.0, 50.0)], [1.0, 2.0, 3.0, 4.0]),
         ]
 
 
@@ -186,8 +186,8 @@ def test_month(kind):
     )
     covjson = encode(kind, tree, "from_polytope_month")
     labels = [c["mars:metadata"].get("label") for c in covjson["coverages"]]
-    assert labels == ["P", "P", "Q", "Q"]  # two months each
-    first_q = covjson["coverages"][2]
+    assert labels == ["P", "Q", "P", "Q"]  # month (run), then polygon
+    first_q = covjson["coverages"][1]
     assert [tuple(v[:2]) for v in first_q["domain"]["axes"]["composite"]["values"]] == [(11.5, 49.0), (12.0, 50.0)]
 
 
@@ -214,6 +214,8 @@ def test_reforecast_separate_datetime_split_per_area():
 
 
 def decoded(covjson, decoder=None):
+    # These explicit area-decoder tests retain MultiPoint input.
+    covjson = multipoint_field_view(covjson)
     if decoder is None:
         ds = Covjsonkit().decode(covjson).to_xarray(legacy=True)
     else:
@@ -247,7 +249,7 @@ def test_decoder_unlabelled_areas_kept_apart(decoder):
 
 @pytest.mark.parametrize("decoder", DECODERS, ids=lambda d: d.__name__)
 def test_decoder_untagged_single_dataset(decoder):
-    covjson = encode("polygon", area_tree({}, step=(0, 6)))
+    covjson = multipoint_field_view(encode("polygon", area_tree({}, step=(0, 6))))
     datasets = decoded(covjson, decoder)
     assert len(datasets) == 1
     assert datasets[0].identical(decoder(covjson)._to_xarray_single())

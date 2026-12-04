@@ -160,8 +160,8 @@ def test_compressed_longitude_per_value_tags(feature):
         assert [c["mars:metadata"]["label"] for c in cj["coverages"]] == ["East", "West"]
         assert [c["ranges"]["2t"]["values"] for c in cj["coverages"]] == [[2.0, 20.0], [1.0, 10.0]]
     else:
-        assert [c["mars:metadata"]["label"] for c in cj["coverages"]] == ["East", "East", "West", "West"]
-        assert [c["ranges"]["2t"]["values"] for c in cj["coverages"]] == [[2.0], [20.0], [1.0], [10.0]]
+        assert [c["mars:metadata"]["label"] for c in cj["coverages"]] == ["East", "West"]
+        assert [c["ranges"]["2t"]["values"] for c in cj["coverages"]] == [[2.0, 20.0], [1.0, 10.0]]
 
 
 @pytest.mark.parametrize("kind", ["timeseries", "multipointseries"])

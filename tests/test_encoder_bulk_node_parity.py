@@ -83,7 +83,8 @@ class TestBulkNodeParity:
 
         legacy = _encode(build())
         grid = _encode(gridify(build()))
-        assert len(legacy["coverages"]) == 2
+        assert len(legacy["coverages"]) == 1
+        assert legacy["coverages"][0]["ranges"]["2t"]["shape"] == [2, 3]
         assert grid == legacy
 
     def test_walk_tree_two_dates_two_steps(self):

@@ -49,7 +49,8 @@ def tagged(factory, tags_by_point):
 
 
 def encode(kind, tree, method="from_polytope"):
-    return pointseries_view(getattr(Covjsonkit().encode("CoverageCollection", kind), method)(tree))
+    covjson = getattr(Covjsonkit().encode("CoverageCollection", kind), method)(tree)
+    return pointseries_view(covjson) if kind.lower() in ("pointseries", "timeseries") else covjson
 
 
 def labels(covjson):

@@ -19,6 +19,7 @@ from datetime import datetime, timedelta
 import numpy as np
 import orjson
 import pytest
+from area_mps_reference import multipoint_field_view
 from conftest import (
     chain,
     efas_tree,
@@ -48,6 +49,9 @@ def dt(text):
 def encode(feature, tree, method="from_polytope"):
     """Run an existing encoder and round-trip through JSON, as a decoded file would arrive."""
     covjson = getattr(Covjsonkit().encode("CoverageCollection", feature), method)(tree)
+    # Keep these MultiPoint decoder fixtures: raw area MPS has its own suite.
+    if feature.lower() in ("boundingbox", "polygon", "circle", "frame", "shapefile"):
+        covjson = multipoint_field_view(covjson)
     return json.loads(orjson.dumps(covjson, option=orjson.OPT_SERIALIZE_NUMPY))
 
 

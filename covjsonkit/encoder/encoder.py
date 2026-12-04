@@ -1531,7 +1531,7 @@ class Encoder(ABC):
                 stack.append(child)
         return False
 
-    def _reforecast_records(self, result):
+    def _reforecast_records(self, result, keep_empty=False):
         """Flatten a reforecast result tree into per-value records.
 
         Every leaf value is expanded into a dict of ``{axis_name: value}`` for
@@ -1541,18 +1541,22 @@ class Encoder(ABC):
         the classic nested latitude/longitude branches. Each record also carries the
         leaf's ``(index, label)`` tags under ``"__tags__"``. Records without data are kept,
         with ``"__value__"`` set to ``None``.
+        With ``keep_empty``, an empty result leaf also supplies null records for
+        its planned axis product (area series need the missing step on ``t``).
         """
         import itertools
 
         records = []
 
         def emit(full_path, flat_result, tags):
-            if not len(flat_result):
+            if not len(flat_result) and not keep_empty:
                 return
             axis_names = [name for name, _ in full_path]
+            if keep_empty and not {"latitude", "longitude"}.issubset(axis_names):
+                return
             axis_values = [values for _, values in full_path]
             for idx, combo in enumerate(itertools.product(*axis_values)):
-                value = flat_result[idx]
+                value = flat_result[idx] if len(flat_result) else None
                 records.append(dict(zip(axis_names, combo)))
                 records[-1]["__value__"] = value
                 records[-1]["__tags__"] = tags
@@ -1570,7 +1574,7 @@ class Encoder(ABC):
                     for (lat, lon, point_result), tags in zip(bulk_point_results(child), bulk_point_tags(child)):
                         emit(
                             path + [("latitude", (lat,)), ("longitude", (lon,))],
-                            point_result,
+                            [] if keep_empty and not len(child.result) else point_result,
                             tags,
                         )
                     continue

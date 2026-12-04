@@ -4,6 +4,7 @@ from copy import deepcopy
 
 import numpy as np
 import pytest
+from area_mps_reference import multipoint_field_view
 from conftest import chain, forecast_tree, node, tip
 from polytope_feature.datacube.tensor_index_tree import TensorIndexTree
 from test_encoder_area_labels import TAGS, area_tree
@@ -124,7 +125,8 @@ def test_point_coverages_keep_label_or_unlabelled_occurrences(feature, labelled)
 
 @pytest.mark.parametrize("labelled,identical", [(True, False), (False, False), (False, True)])
 def test_polygon_coverages_have_area_id_and_keep_overlap(labelled, identical):
-    ds = Covjsonkit().decode(labelled_polygons(labelled, identical)).to_xarray()
+    # This assertion is specific to the retained MultiPoint decoder's area_id.
+    ds = Covjsonkit().decode(multipoint_field_view(labelled_polygons(labelled, identical))).to_xarray()
     ids = ["P", "Q"] if labelled else [0, 1]
     counts = [4, 4] if identical else [3, 2]
     assert ds.area_id.values.tolist() == [ids[0]] * counts[0] + [ids[1]] * counts[1]
@@ -243,7 +245,7 @@ def test_unknown_run_mapping_uses_valid_time_and_forced_forecast_raises():
 
 
 def test_integer_and_string_polygon_labels_stay_distinct_area_ids():
-    covjson = labelled_polygons()
+    covjson = multipoint_field_view(labelled_polygons())
     for coverage in covjson["coverages"]:
         coverage["mars:metadata"]["label"] = 0 if coverage["mars:metadata"]["label"] == "P" else "0"
     ds = Covjsonkit().decode(covjson).to_xarray()
@@ -253,7 +255,6 @@ def test_integer_and_string_polygon_labels_stay_distinct_area_ids():
 
 def test_earthkit_coveragejson_reader_matches_direct_decoder(tmp_path):
     import orjson
-
     import xarray as xr
 
     ekd = pytest.importorskip("earthkit.data")
