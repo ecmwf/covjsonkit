@@ -1390,7 +1390,7 @@ class Encoder(ABC):
             self.add_parameter(para)
 
         for cov in coverages:
-            entries = cov["entries"]
+            entries = dict(sorted(cov["entries"].items(), key=lambda item: (item[0][3], item[0][1], item[0][2])))
             valid = next(iter(entries))[0]
             composite = []
             for _valid, lat, lon, level in entries:

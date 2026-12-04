@@ -129,3 +129,27 @@ def test_all_missing_reforecast_is_empty_collection(feature):
     result = Covjsonkit().encode("CoverageCollection", feature).from_polytope_reforecast(tree)
     assert result["coverages"] == []
     assert result["parameters"] == {}
+
+
+def test_reforecast_multipoint_composite_is_level_major():
+    tree = reforecast_separate_datetime_tree(
+        [(48.0, 11.0, [1.0, 2.0]), (50.0, 12.0, [3.0, 4.0])],
+        (np.datetime64("2025-01-01"),),
+        (np.timedelta64(0, "h"),),
+    )
+    current = tree
+    while current.children:
+        if current.axis.name == "param":
+            child = current.children[0]
+            level = node("levelist", (500, 850))
+            current.children.remove(child)
+            current.add_child(level)
+            level.add_child(child)
+            break
+        current = current.children[0]
+    result = Covjsonkit().encode("CoverageCollection", "BoundingBox").from_polytope_reforecast(tree)
+    coverage = result["coverages"][0]
+    assert coverage["domain"]["axes"]["composite"]["values"] == [
+        [11.0, 48.0, 500], [12.0, 50.0, 500], [11.0, 48.0, 850], [12.0, 50.0, 850]
+    ]
+    assert coverage["ranges"]["2t"]["values"] == [1.0, 3.0, 2.0, 4.0]
