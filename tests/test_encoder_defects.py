@@ -216,3 +216,22 @@ def test_reforecast_series_aligns_sparse_parameters_by_time():
     assert coverage["domain"]["axes"]["t"]["values"] == ["2025-01-01T00:00:00Z", "2025-01-01T12:00:00Z"]
     assert coverage["ranges"]["2t"]["values"] == [1.0, None]
     assert coverage["ranges"]["tp"]["values"] == [None, 4.0]
+
+
+def test_reforecast_position_is_point_number_level_order():
+    tree = reforecast_separate_datetime_tree(
+        [(48.0, 11.0, [1.0, 2.0, 3.0, 4.0]), (50.0, 12.0, [5.0, 6.0, 7.0, 8.0])],
+        (np.datetime64("2025-01-01"),),
+        (np.timedelta64(0, "h"),),
+    )
+    current = tree
+    while current.axis.name != "param":
+        current = current.children[0]
+    child = current.children[0]
+    current.children.remove(child)
+    current.add_child(chain(node("levelist", (500, 850)), node("number", (0, 1)), child))
+    result = Covjsonkit().encode("CoverageCollection", "Position").from_polytope_reforecast(tree)
+    assert [
+        (c["domain"]["axes"]["y"]["values"][0], c["mars:metadata"]["number"], c["domain"]["axes"]["z"]["values"][0])
+        for c in result["coverages"]
+    ] == [(lat, number, level) for lat in (48.0, 50.0) for number in (0, 1) for level in (500, 850)]

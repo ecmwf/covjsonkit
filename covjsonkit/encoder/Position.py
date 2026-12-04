@@ -284,6 +284,15 @@ class Position(Encoder):
                 val_dict = {para: [series[t].get(para) for t in times] for para in param_order}
                 self.add_coverage(dict(cov["meta"]), coords, val_dict, include_z)
 
+        self.covjson["coverages"].sort(
+            key=lambda coverage: (
+                coverage["domain"]["axes"]["y"]["values"][0],
+                coverage["domain"]["axes"]["x"]["values"][0],
+                coverage["mars:metadata"].get("Forecast date", coverage["domain"]["axes"]["t"]["values"][0]),
+                coverage["mars:metadata"].get("number", 0),
+                coverage["domain"]["axes"].get("z", {"values": [0]})["values"][0],
+            )
+        )
         return self._finalize_collection()
 
     def from_polytope_month(self, result):
