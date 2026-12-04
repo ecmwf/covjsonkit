@@ -10,9 +10,7 @@ TIMES = (np.timedelta64(0, "h"), np.timedelta64(6, "h"))
 
 
 def encode(values, hdates=HDATES, steps=(0,), stream="enfh"):
-    tree = reforecast_separate_datetime_tree(
-        [(48.0, 11.0, values)], hdates, TIMES, step=steps, stream=stream
-    )
+    tree = reforecast_separate_datetime_tree([(48.0, 11.0, values)], hdates, TIMES, step=steps, stream=stream)
     return Covjsonkit().encode("CoverageCollection", "PointSeries").from_polytope_reforecast(tree)
 
 
