@@ -69,7 +69,8 @@ def test_mps_point_major_levels_sorted_unique_and_typed_mapping(levels):
     assert cov["ranges"]["p"]["shape"] == [2, 4 if levels else 2]
     assert cov["ranges"]["p"]["axisNames"] == ["t", "composite"]
     assert encoder.point_buffer_estimated_bytes == 0
-    assert 0 < encoder.point_buffer_estimated_bytes_max < encoder.max_point_buffer_bytes
+    assert encoder.point_buffer_estimated_bytes_max > 0
+    assert encoder.max_point_buffer_bytes is None
 
 
 def test_mps_sparse_cells_use_one_canonical_domain_and_null_padding():
@@ -171,3 +172,16 @@ def test_position_level_axes_and_metadata_follow_each_expanded_coverage():
     doc, _ = encode(head, group(0, levels=(500, 850)))
     assert [c["mars:metadata"]["levelist"] for c in doc["coverages"]] == [500, 850] * 3
     assert [c["domain"]["axes"]["z"]["values"] for c in doc["coverages"]] == [[500], [850]] * 3
+
+
+@pytest.mark.parametrize("config", [{}, {"max_point_buffer_bytes": None}])
+def test_default_or_null_point_limit_keeps_estimates_without_refusal(config):
+    encoder = CovjsonStreamEncoder({"layout": "spec", **config})
+    encoder.begin(header())
+    assert encoder.max_point_buffer_bytes is None
+    # Model a realistic large ensemble without allocating its whole collection.
+    estimate = 1000 * 51 * 40 * 72
+    encoder._charge_point_bytes(estimate)
+    assert estimate > 32 * 1024 * 1024
+    assert encoder.point_buffer_estimated_bytes_max == estimate
+    encoder.close()
