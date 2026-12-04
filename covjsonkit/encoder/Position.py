@@ -169,8 +169,8 @@ class Position(Encoder):
         coordinates = {}
 
         levels = fields["levels"]
-        if fields["param"] == 0:
-            raise ValueError("No data was returned.")
+        if fields["param"] == 0 or not fields["dates"]:
+            return self._finalize_collection()
         for para in fields["param"]:
             self.add_parameter(para)
 
@@ -322,8 +322,8 @@ class Position(Encoder):
         include_z = fields["has_level_axis"]
         self._set_references(include_z)
 
-        if fields["param"] == 0:
-            raise ValueError("No data was returned.")
+        if fields["param"] == 0 or not fields["dates"]:
+            return self._finalize_collection()
         for para in fields["param"]:
             self.add_parameter(para)
 
@@ -415,8 +415,8 @@ class Position(Encoder):
 
         coordinates = {}
 
-        if fields["param"] == 0:
-            raise ValueError("No data was returned.")
+        if fields["param"] == 0 or not fields["dates"]:
+            return self._finalize_collection()
         for para in fields["param"]:
             self.add_parameter(para)
 

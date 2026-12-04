@@ -159,8 +159,8 @@ class VerticalProfile(Encoder):
         coordinates = {}
 
         levels = fields["levels"]
-        if fields["param"] == 0:
-            raise ValueError("No data was returned.")
+        if fields["param"] == 0 or not fields["dates"]:
+            return self._finalize_collection()
         for para in fields["param"]:
             self.add_parameter(para)
 
@@ -292,8 +292,8 @@ class VerticalProfile(Encoder):
         self._set_references()
 
         levels = fields["levels"]
-        if fields["param"] == 0:
-            raise ValueError("No data was returned.")
+        if fields["param"] == 0 or not fields["dates"]:
+            return self._finalize_collection()
         for para in fields["param"]:
             self.add_parameter(para)
 

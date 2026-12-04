@@ -235,3 +235,31 @@ def test_reforecast_position_is_point_number_level_order():
         (c["domain"]["axes"]["y"]["values"][0], c["mars:metadata"]["number"], c["domain"]["axes"]["z"]["values"][0])
         for c in result["coverages"]
     ] == [(lat, number, level) for lat in (48.0, 50.0) for number in (0, 1) for level in (500, 850)]
+
+
+@pytest.mark.parametrize(
+    "feature",
+    [
+        "BoundingBox",
+        "Circle",
+        "Frame",
+        "Polygon",
+        "Shapefile",
+        "PointSeries",
+        "Position",
+        "VerticalProfile",
+        "Path",
+        "Grid",
+    ],
+)
+@pytest.mark.parametrize("reforecast", [False, True])
+def test_all_missing_merged_datetime_tree_is_empty(feature, reforecast):
+    tree = forecast_tree([(48.0, 11.0, [None])], point_factory=field_point)
+    encoder = Covjsonkit().encode("CoverageCollection", feature)
+    if reforecast:
+        tree.children[0].children[0].axis.name = "hdate"
+        result = encoder.from_polytope_reforecast(tree)
+    else:
+        result = encoder.from_polytope(tree)
+    assert result["coverages"] == []
+    assert result["parameters"] == {}
