@@ -128,7 +128,7 @@ class VerticalProfile(Encoder):
                         dv_dict,
                     )
 
-        return self.covjson
+        return self._finalize_collection()
 
     def from_polytope(self, result, date_key: str = "date") -> dict:
         """Encode a polytope ``TensorIndexTree`` result into a VerticalProfile CoverageJSON collection."""
@@ -232,7 +232,7 @@ class VerticalProfile(Encoder):
         logging.debug("Coverage creation: %s", end)  # noqa: E501
         logging.debug("Coverage creation: %s", delta)  # noqa: E501
 
-        return self.covjson
+        return self._finalize_collection()
 
     def from_polytope_reforecast(self, result) -> dict:
         """Encode reforecast/reanalysis data into a VerticalProfile collection.
@@ -264,7 +264,7 @@ class VerticalProfile(Encoder):
                 val_dict = {para: [profile["levels"][lev].get(para) for lev in levels] for para in param_order}
                 self.add_coverage(dict(cov["meta"]), coords, val_dict)
 
-        return self.covjson
+        return self._finalize_collection()
 
     def from_polytope_month(self, result):
         coords = {}
@@ -355,4 +355,4 @@ class VerticalProfile(Encoder):
         logging.debug("Coverage creation: %s", end)  # noqa: E501
         logging.debug("Coverage creation takes: %s", end - start)  # noqa: E501
 
-        return self.covjson
+        return self._finalize_collection()

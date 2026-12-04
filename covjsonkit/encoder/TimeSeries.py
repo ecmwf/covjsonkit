@@ -255,7 +255,7 @@ class TimeSeries(Encoder):
                 mm.pop("step", None)
                 mm.pop("Forecast date", None)
                 self.add_multipoint_coverage(mm, t_values, pts, val_dict, include_z=include_z, levels=levels)
-            return self.covjson
+            return self._finalize_collection()
 
         for i in range(points):
             lat = coords[first_date]["composite"][i][0]
@@ -287,7 +287,7 @@ class TimeSeries(Encoder):
                     }
                     self.add_coverage(mm, coord_entry, val_dict, fields.get("has_level_axis", False))
 
-        return self.covjson
+        return self._finalize_collection()
 
     def from_xarray(self, datasets):
         """
@@ -340,7 +340,7 @@ class TimeSeries(Encoder):
                     include_z=include_z,
                 )
 
-        return self.covjson
+        return self._finalize_collection()
 
     def from_polytope(self, result, date_key: str = "date", reforecast: bool = False) -> dict:
         """Encode a polytope ``TensorIndexTree`` result into a PointSeries CoverageJSON collection.
@@ -516,7 +516,7 @@ class TimeSeries(Encoder):
         logging.debug("Coverage creation: %s", end)  # noqa: E501
         logging.debug("Coverage creation: %s", delta)  # noqa: E501
 
-        return self.covjson
+        return self._finalize_collection()
 
     def from_polytope_reforecast(self, result) -> dict:
         """Encode separate-datetime reforecast/reanalysis data (``class=ce``).
@@ -800,7 +800,7 @@ class TimeSeries(Encoder):
                 if include_z:
                     meta.pop("levelist", None)  # levels live in the composite z component
                 self.add_multipoint_coverage(meta, t_values, pts, val_dict, include_z=include_z, levels=levels)
-            return self.covjson
+            return self._finalize_collection()
 
         for key in coverage_order:
             cov = coverages[key]
@@ -813,7 +813,7 @@ class TimeSeries(Encoder):
             }
             self.add_coverage(cov["meta"], coord_entry, val_dict, include_z)
 
-        return self.covjson
+        return self._finalize_collection()
 
     def from_polytope_month(self, result):
         """Convert a Polytope result for monthly-mean streams (e.g. clmn) into CovJSON.
@@ -929,7 +929,7 @@ class TimeSeries(Encoder):
             end = time.time()
             logging.debug("Coverage creation ends: %s", end)
             logging.debug("Coverage creation takes: %s", end - start)
-            return self.covjson
+            return self._finalize_collection()
 
         for i in range(points):
             for j, level in enumerate(fields["levels"]):
@@ -962,7 +962,7 @@ class TimeSeries(Encoder):
         logging.debug("Coverage creation ends: %s", end)
         logging.debug("Coverage creation takes: %s", end - start)
 
-        return self.covjson
+        return self._finalize_collection()
 
     @staticmethod
     def _set_step_forecast_date(mm, dates):
@@ -1096,7 +1096,7 @@ class TimeSeries(Encoder):
             delta = end - start
             logging.debug("Coverage creation: %s", end)  # noqa: E501
             logging.debug("Coverage creation: %s", delta)  # noqa: E501
-            return self.covjson
+            return self._finalize_collection()
 
         for i, point in enumerate(range(points)):
             for j, level in enumerate(fields["levels"]):
@@ -1125,4 +1125,4 @@ class TimeSeries(Encoder):
         logging.debug("Coverage creation: %s", end)  # noqa: E501
         logging.debug("Coverage creation: %s", delta)  # noqa: E501
 
-        return self.covjson
+        return self._finalize_collection()

@@ -132,7 +132,7 @@ class BoundingBox(Encoder):
                     self.add_coverage(mars_metadata, cov_coords, dv_dict, include_z)
 
         # Return the generated CoverageJSON
-        return self.covjson
+        return self._finalize_collection()
 
     def from_polytope(self, result, date_key: str = "date") -> dict:
         """Encode a polytope ``TensorIndexTree`` result into a MultiPoint (BoundingBox) CoverageJSON collection."""
@@ -225,7 +225,7 @@ class BoundingBox(Encoder):
                         mm["Forecast date"] = date
                     self.add_coverage(mm, cov_coords, val_dict[step], include_z)
 
-        return self.covjson
+        return self._finalize_collection()
 
     def from_polytope_month(self, result):
         coords = {}
@@ -303,4 +303,4 @@ class BoundingBox(Encoder):
         logging.debug("Coverage creation: %s", end)
         logging.debug("Coverage creation takes: %s", end - start)
 
-        return self.covjson
+        return self._finalize_collection()

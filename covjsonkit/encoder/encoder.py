@@ -549,6 +549,13 @@ class Encoder(ABC):
         # self.covjson = self.pydantic_coverage.model_dump_json(exclude_none=True, indent=4)
         return orjson.dumps(self.covjson)
 
+    def _finalize_collection(self):
+        """Declare only parameters which occur in an emitted coverage, in tree order."""
+        present = {parameter for coverage in self.covjson["coverages"] for parameter in coverage["ranges"]}
+        parameters = self.covjson.pop("parameters", {})
+        self.covjson["parameters"] = {name: parameter for name, parameter in parameters.items() if name in present}
+        return self.covjson
+
     @staticmethod
     def _present_values(values):
         """Omit absent fields, but retain bitmap-missing fields as null arrays."""
@@ -1392,4 +1399,4 @@ class Encoder(ABC):
             val_dict = {para: [values.get(para) for values in entries.values()] for para in param_order}
             self.add_coverage(cov["meta"], {"composite": composite, "t": [valid]}, val_dict, include_z)
 
-        return self.covjson
+        return self._finalize_collection()

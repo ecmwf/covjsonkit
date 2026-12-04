@@ -124,7 +124,7 @@ class Position(Encoder):
                     include_z=include_z,
                 )
 
-        return self.covjson
+        return self._finalize_collection()
 
     def from_polytope(self, result, date_key: str = "date") -> dict:
         """Encode a polytope ``TensorIndexTree`` result into a PointSeries (Position) CoverageJSON collection.
@@ -248,7 +248,7 @@ class Position(Encoder):
         logging.debug("Coverage creation: %s", end)  # noqa: E501
         logging.debug("Coverage creation: %s", delta)  # noqa: E501
 
-        return self.covjson
+        return self._finalize_collection()
 
     def from_polytope_reforecast(self, result) -> dict:
         """Encode reforecast/reanalysis data into a PointSeries (Position) collection.
@@ -280,7 +280,7 @@ class Position(Encoder):
                 val_dict = {para: [series[t].get(para) for t in times] for para in param_order}
                 self.add_coverage(dict(cov["meta"]), coords, val_dict, include_z)
 
-        return self.covjson
+        return self._finalize_collection()
 
     def from_polytope_month(self, result):
         coords = {}
@@ -370,7 +370,7 @@ class Position(Encoder):
         logging.debug("Coverage creation: %s", end)  # noqa: E501
         logging.debug("Coverage creation takes: %s", end - start)  # noqa: E501
 
-        return self.covjson
+        return self._finalize_collection()
 
     def from_polytope_step(self, result):
         coords = {}
@@ -465,4 +465,4 @@ class Position(Encoder):
         logging.debug("Coverage creation: %s", end)  # noqa: E501
         logging.debug("Coverage creation: %s", delta)  # noqa: E501
 
-        return self.covjson
+        return self._finalize_collection()

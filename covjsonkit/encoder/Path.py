@@ -127,7 +127,7 @@ class Path(Encoder):
                     self.add_coverage(mars_metadata, coords, dv_dict, include_z)
 
         # Return the generated CoverageJSON
-        return self.covjson
+        return self._finalize_collection()
 
     def from_polytope(self, result, date_key: str = "date") -> dict:
         """Encode a polytope ``TensorIndexTree`` result into a Trajectory (Path) CoverageJSON collection."""
@@ -246,7 +246,7 @@ class Path(Encoder):
                     mm["Forecast date"] = date
                 self.add_coverage(mm, coords[date], val_dict, include_z)
 
-        return self.covjson
+        return self._finalize_collection()
 
     def from_polytope_reforecast(self, result) -> dict:
         """Encode reforecast/reanalysis data into a Trajectory collection.
@@ -278,7 +278,7 @@ class Path(Encoder):
             meta.pop("levelist", None)
             self.add_coverage(meta, {"composite": composite}, val_dict, include_z)
 
-        return self.covjson
+        return self._finalize_collection()
 
     def from_polytope_month(self, result):
         coords = {}
@@ -356,4 +356,4 @@ class Path(Encoder):
             mm.pop("levelist", None)
             self.add_coverage(mm, trajectory, val_dict, include_z)
 
-        return self.covjson
+        return self._finalize_collection()

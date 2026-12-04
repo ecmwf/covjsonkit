@@ -122,7 +122,7 @@ class Circle(Encoder):
                     cov_coords["t"] = [valid_time(datetime, step, anoffset=anoffset_timedelta(mars_metadata))]
                     self.add_coverage(mars_metadata, cov_coords, dv_dict, include_z)
 
-        return self.covjson
+        return self._finalize_collection()
 
     def from_polytope(self, result, date_key: str = "date") -> dict:
         """Encode a polytope ``TensorIndexTree`` result into a MultiPoint (Circle) CoverageJSON collection."""
@@ -210,7 +210,7 @@ class Circle(Encoder):
                         mm["Forecast date"] = date
                     self.add_coverage(mm, cov_coords, val_dict[step], include_z)
 
-        return self.covjson
+        return self._finalize_collection()
 
     def from_polytope_month(self, result):
         coords = {}
@@ -276,4 +276,4 @@ class Circle(Encoder):
                 mm["Forecast date"] = f"{date}-01T00:00:00Z"
                 self.add_coverage(mm, coordinates[date], val_dict, include_z)
 
-        return self.covjson
+        return self._finalize_collection()

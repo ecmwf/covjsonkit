@@ -48,6 +48,7 @@ def test_missing_parameter_range_is_omitted(feature):
             current.values = ("167", "228")
     result = Covjsonkit().encode("CoverageCollection", feature).from_polytope(tree)
     assert list(result["coverages"][0]["ranges"]) == ["2t"]
+    assert list(result["parameters"]) == ["2t"]
 
 
 def test_all_bitmap_missing_field_keeps_its_range():
@@ -106,3 +107,10 @@ def test_monthly_trajectory_has_one_coverage_with_all_instants():
         ["2021-02-01T00:00:00Z", 11.0, 48.0],
     ]
     assert coverage["ranges"]["2t"]["values"] == [1.0, 2.0, 3.0, 4.0]
+
+
+def test_empty_collection_declares_no_parameters():
+    tree = forecast_tree([(48.0, 11.0, [None])], point_factory=field_point)
+    result = Covjsonkit().encode("CoverageCollection", "BoundingBox").from_polytope(tree)
+    assert result["coverages"] == []
+    assert result["parameters"] == {}
