@@ -234,7 +234,7 @@ def test_path_reforecast_with_levels():
 def test_multipoint_multi_step_round_trips_to_xarray():
     tree = forecast_tree([(48.0, 11.0, [1.0, 2.0]), (50.0, 12.0, [3.0, 4.0])], step=(0, 6))
     covjson = Covjsonkit().encode("CoverageCollection", "boundingbox").from_polytope(tree)
-    ds = Covjsonkit().decode(covjson).to_xarray()
+    ds = Covjsonkit().decode(covjson).to_xarray(legacy=True)
     assert list(ds["steps"].values) == [0, 6]
     assert list(ds["datetimes"].values) == ["2025-01-01T00:00:00Z"]
     assert ds["2t"].values.tolist() == [[[[1.0, 3.0], [2.0, 4.0]]]]
@@ -251,5 +251,5 @@ def test_efcl_reforecast_round_trips_to_xarray(feature):
     covjson = Covjsonkit().encode("CoverageCollection", feature).from_polytope_reforecast(tree)
     assert all("Forecast date" not in c["mars:metadata"] for c in covjson["coverages"])
     decoder = Covjsonkit().decode(covjson)
-    decoder.to_xarray()
+    decoder.to_xarray(legacy=True)
     decoder.to_geojson()

@@ -1,7 +1,7 @@
 import xarray as xr
 
 from ..encoder.encoder import sort_step_values
-from .decoder import Decoder
+from .decoder import Decoder, nulls_as_nan
 
 
 class Path(Decoder):
@@ -114,7 +114,18 @@ class Path(Decoder):
 
         return geojson
 
-    def to_xarray(self):
+    def to_xarray(self, time_dims="auto", legacy=False):
+        """Trajectories retain their historical layout; time_dims is ignored."""
+        return self._to_xarray_legacy()
+
+    def to_field_dicts(self):
+        raise NotImplementedError("to_field_dicts is not supported for trajectories (Path); use to_xarray()")
+
+    def to_fieldlist(self):
+        raise NotImplementedError("to_fieldlist is not supported for trajectories (Path); use to_xarray()")
+
+    @nulls_as_nan
+    def _to_xarray_legacy(self):
         dims = ["datetimes", "number", "steps", "points"]
         dataarraydict = {}
 

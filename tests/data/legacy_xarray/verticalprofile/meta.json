@@ -1,0 +1,80 @@
+{
+  "datasets": [
+    {
+      "attrs": {
+        "Forecast date": "2025-01-01T00:00:00Z",
+        "class": "od",
+        "domain": "g",
+        "expver": "0001",
+        "levelist": 1000,
+        "levtype": "pl",
+        "number": 0,
+        "stream": "oper",
+        "type": "an"
+      },
+      "variables": {
+        "datetime": {
+          "attrs": {},
+          "dims": [
+            "datetime"
+          ],
+          "dtype": "<U20"
+        },
+        "latitude": {
+          "attrs": {},
+          "dims": [
+            "latitude"
+          ],
+          "dtype": "float64"
+        },
+        "levelist": {
+          "attrs": {},
+          "dims": [
+            "levelist"
+          ],
+          "dtype": "int64"
+        },
+        "longitude": {
+          "attrs": {},
+          "dims": [
+            "longitude"
+          ],
+          "dtype": "float64"
+        },
+        "number": {
+          "attrs": {},
+          "dims": [
+            "number"
+          ],
+          "dtype": "int64"
+        },
+        "t": {
+          "attrs": {
+            "long_name": "t",
+            "type": "Parameter",
+            "units": "K"
+          },
+          "dims": [
+            "latitude",
+            "longitude",
+            "number",
+            "datetime",
+            "time",
+            "levelist"
+          ],
+          "dtype": "float64"
+        },
+        "time": {
+          "attrs": {},
+          "dims": [
+            "time"
+          ],
+          "dtype": "int64"
+        }
+      }
+    }
+  ],
+  "domainType": "VerticalProfile",
+  "length": 1,
+  "return_type": "Dataset"
+}

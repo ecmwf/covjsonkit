@@ -5,10 +5,11 @@ try:
     from rasterio.transform import from_origin
 except ImportError:
     rasterio = None
-import xarray as xr
 from scipy.spatial import cKDTree
 
-from .decoder import Decoder
+import xarray as xr
+
+from .decoder import Decoder, nulls_as_nan
 
 
 class Grid(Decoder):
@@ -153,7 +154,8 @@ class Grid(Decoder):
         geojson = {"type": "FeatureCollection", "features": features}
         return geojson
 
-    def to_xarray(self):
+    @nulls_as_nan
+    def _to_xarray_legacy(self):
         """
         Convert a Grid domainType CoverageJSON CoverageCollection into an xarray.Dataset.
 

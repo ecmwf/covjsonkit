@@ -301,7 +301,7 @@ class TestDecoder:
         path = Path(__file__).parent / "data/test_timeseries_param_t.json"
         with open(path, "r") as f:
             covjson = json.load(f)
-        ds = Covjsonkit().decode(covjson).to_xarray()
+        ds = Covjsonkit().decode(covjson).to_xarray(legacy=True)
         data_vars = ["T"]
         assert all(var in ds.data_vars for var in data_vars)
 
@@ -310,7 +310,7 @@ class TestDecoder:
         with open(path, "r") as f:
             covjson = json.load(f)
         covjson["coverages"][0].pop("mars:metadata")
-        ds = Covjsonkit().decode(covjson).to_xarray()
+        ds = Covjsonkit().decode(covjson).to_xarray(legacy=True)
         data_vars = ["T"]
         assert all(var in ds.data_vars for var in data_vars)
 
@@ -398,7 +398,7 @@ class TestDecoder:
         }
 
         decoder = Covjsonkit().decode(covjson)
-        ds = decoder.to_xarray()
+        ds = decoder.to_xarray(legacy=True)
 
         # Single coverage → single Dataset (not a list)
         assert hasattr(ds, "data_vars"), "Expected an xr.Dataset, not a list"

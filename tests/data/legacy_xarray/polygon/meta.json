@@ -1,0 +1,79 @@
+{
+  "datasets": [
+    {
+      "attrs": {
+        "Forecast date": "2025-01-01T00:00:00Z",
+        "class": "od",
+        "date": "2025-01-01T00:00:00Z",
+        "domain": "g",
+        "expver": "0001",
+        "levtype": "sfc",
+        "number": 0,
+        "step": 0,
+        "stream": "oper",
+        "type": "fc"
+      },
+      "variables": {
+        "2t": {
+          "attrs": {
+            "long_name": "2t",
+            "type": "Parameter",
+            "units": "K"
+          },
+          "dims": [
+            "datetimes",
+            "number",
+            "steps",
+            "points"
+          ],
+          "dtype": "float64"
+        },
+        "datetimes": {
+          "attrs": {},
+          "dims": [
+            "datetimes"
+          ],
+          "dtype": "<U20"
+        },
+        "latitude": {
+          "attrs": {},
+          "dims": [
+            "points"
+          ],
+          "dtype": "float64"
+        },
+        "longitude": {
+          "attrs": {},
+          "dims": [
+            "points"
+          ],
+          "dtype": "float64"
+        },
+        "number": {
+          "attrs": {},
+          "dims": [
+            "number"
+          ],
+          "dtype": "int64"
+        },
+        "points": {
+          "attrs": {},
+          "dims": [
+            "points"
+          ],
+          "dtype": "int64"
+        },
+        "steps": {
+          "attrs": {},
+          "dims": [
+            "steps"
+          ],
+          "dtype": "int64"
+        }
+      }
+    }
+  ],
+  "domainType": "MultiPoint",
+  "length": 1,
+  "return_type": "Dataset"
+}

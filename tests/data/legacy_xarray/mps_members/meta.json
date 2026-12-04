@@ -1,0 +1,103 @@
+{
+  "datasets": [
+    {
+      "attrs": {
+        "Forecast date": "2025-01-01T00:00:00Z",
+        "class": "od",
+        "domain": "g",
+        "expver": "0001",
+        "levelist": 0,
+        "levtype": "sfc",
+        "number": 0,
+        "stream": "enfo",
+        "type": "pf"
+      },
+      "variables": {
+        "2t": {
+          "attrs": {
+            "long_name": "2t",
+            "type": "Parameter",
+            "units": "K"
+          },
+          "dims": [
+            "t",
+            "points"
+          ],
+          "dtype": "float64"
+        },
+        "latitude": {
+          "attrs": {},
+          "dims": [
+            "points"
+          ],
+          "dtype": "float64"
+        },
+        "longitude": {
+          "attrs": {},
+          "dims": [
+            "points"
+          ],
+          "dtype": "float64"
+        },
+        "t": {
+          "attrs": {},
+          "dims": [
+            "t"
+          ],
+          "dtype": "datetime64[ns]"
+        }
+      }
+    },
+    {
+      "attrs": {
+        "Forecast date": "2025-01-01T00:00:00Z",
+        "class": "od",
+        "domain": "g",
+        "expver": "0001",
+        "levelist": 0,
+        "levtype": "sfc",
+        "number": 1,
+        "stream": "enfo",
+        "type": "pf"
+      },
+      "variables": {
+        "2t": {
+          "attrs": {
+            "long_name": "2t",
+            "type": "Parameter",
+            "units": "K"
+          },
+          "dims": [
+            "t",
+            "points"
+          ],
+          "dtype": "float64"
+        },
+        "latitude": {
+          "attrs": {},
+          "dims": [
+            "points"
+          ],
+          "dtype": "float64"
+        },
+        "longitude": {
+          "attrs": {},
+          "dims": [
+            "points"
+          ],
+          "dtype": "float64"
+        },
+        "t": {
+          "attrs": {},
+          "dims": [
+            "t"
+          ],
+          "dtype": "datetime64[ns]"
+        }
+      }
+    }
+  ],
+  "domainType": "MultiPointSeries",
+  "length": 2,
+  "return_type": "list"
+}
