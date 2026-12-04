@@ -412,8 +412,10 @@ def _month_pl_tree():
         node("param", ("167",)),
     )
     leaf = tip(tree)
-    leaf.add_child(make_point(48.0, 11.0, [300.0, 301.0, 302.0, 303.0]))
-    leaf.add_child(make_point(50.0, 12.0, [310.0, 311.0, 312.0, 313.0]))
+    # Compressed leaf order follows product(levelist, year, month, param).
+    # Keep the requested values feb=(300,301), mar=(302,303) at the first point.
+    leaf.add_child(make_point(48.0, 11.0, [300.0, 302.0, 301.0, 303.0]))
+    leaf.add_child(make_point(50.0, 12.0, [310.0, 312.0, 311.0, 313.0]))
     return tree
 
 

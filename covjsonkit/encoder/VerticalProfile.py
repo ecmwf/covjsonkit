@@ -348,7 +348,7 @@ class VerticalProfile(Encoder):
                                 raise
                     mm = mars_metadata.copy()
                     mm["number"] = num
-                    mm["Forecast date"] = date
+                    mm["Forecast date"] = f"{date}-01T00:00:00Z"
                     self.add_coverage(mm, coordinates[date][i], val_dict)
 
         end = time.time()

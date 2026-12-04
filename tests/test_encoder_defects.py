@@ -69,3 +69,26 @@ def test_position_without_step_uses_the_datetime():
     coverage = result["coverages"][0]
     assert coverage["domain"]["axes"]["t"]["values"] == ["2020-01-01T12:00:00Z"]
     assert coverage["ranges"]["2t"]["values"] == [1.0]
+
+
+def test_monthly_profile_respects_level_outer_compression():
+    from polytope_feature.datacube.tensor_index_tree import TensorIndexTree
+
+    tree = chain(
+        TensorIndexTree(),
+        node("class", ("d1",)),
+        node("param", ("130",)),
+        node("levelist", (500, 850)),
+        node("year", (2020, 2021)),
+        node("month", (1, 2)),
+        field_point(48.0, 11.0, [50001.0, 50002.0, 50011.0, 50012.0, 85001.0, 85002.0, 85011.0, 85012.0]),
+    )
+    result = Covjsonkit().encode("CoverageCollection", "VerticalProfile").from_polytope_month(tree)
+    assert [c["ranges"]["t"]["values"] for c in result["coverages"]] == [
+        [50001.0, 85001.0],
+        [50002.0, 85002.0],
+        [50011.0, 85011.0],
+        [50012.0, 85012.0],
+    ]
+    for coverage in result["coverages"]:
+        assert coverage["mars:metadata"]["Forecast date"] == coverage["domain"]["axes"]["t"]["values"][0]

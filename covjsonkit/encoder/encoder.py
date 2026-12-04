@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import itertools
 import re
 from abc import ABC, abstractmethod
 from datetime import datetime, timedelta
@@ -1100,29 +1101,21 @@ class Encoder(ABC):
             else:
                 result = [float(val) if val is not None else None for val in result]
 
-                n_dates = len(leaf_dates)
-                n_levels = len(fields["levels"])
-                n_params = len(fields["param"])
-
-                date_len = len(result) / n_dates if n_dates else len(result)
-                level_len = date_len / n_levels if n_levels else date_len
-                para_len = level_len / n_params if n_params else level_len
-
-                # Append this leaf's longitude values to composite coords for
-                # every date key in scope.
                 for date in leaf_dates:
                     append_composite_coords_month(date, lon_values, lat)
 
-                for d, date in enumerate(leaf_dates):
-                    for l, level in enumerate(fields["levels"]):  # noqa: E741
-                        for i, num in enumerate(fields["number"]):
-                            for j, para in enumerate(fields["param"]):
-                                key = (date, level, num, para)
-                                if key not in range_dict:
-                                    range_dict[key] = []
-                                start = int(d * date_len + l * level_len + j * para_len)
-                                end = int(start + len(lon_values))
-                                range_dict[key].append(result[start:end])
+                # Compressed results follow the full root-to-leaf axis order,
+                # not an assumed (date, level, param) order. In particular clmn
+                # commonly has levelist outside month/year.
+                axes = _ctx.get("_axes", [])
+                names = [name for name, _values in axes]
+                combinations = itertools.product(*(values for _name, values in axes))
+                for index, combination in enumerate(combinations):
+                    record = dict(zip(names, combination))
+                    date = _year_month_key(record["year"], record["month"])
+                    key = (date, record.get("levelist", 0), record.get("number", 0), record["param"])
+                    start = index * len(lon_values)
+                    range_dict.setdefault(key, []).append(result[start : start + len(lon_values)])
 
         if len(tree.children) != 0:
             for child in tree.children:
@@ -1140,6 +1133,8 @@ class Encoder(ABC):
 
                 # Build a child context that inherits the current year/month
                 child_ctx = dict(_ctx)
+                if child.axis.name in ("year", "month", "levelist", "number", "param"):
+                    child_ctx["_axes"] = _ctx.get("_axes", []) + [(child.axis.name, child.values)]
 
                 if result is not None:
                     if child.axis.name == "latitude":
