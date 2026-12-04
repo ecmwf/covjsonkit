@@ -75,6 +75,7 @@ def node_tags(node) -> list:
     parsed = [parse_tag(tag) for tag in tags]
     return sorted(parsed, key=lambda t: (t[0] is None, t[0] if t[0] is not None else 0, str(t[1])))
 
+
 def bulk_point_tags(node) -> list:
     """Read per-point bulk tags, never the union of tags on the bulk node."""
     return [
@@ -82,6 +83,14 @@ def bulk_point_tags(node) -> list:
         for i in range(node.point_count)
     ]
 
+
+def legacy_point_results(node):
+    """Split a compressed longitude leaf, respecting newer per-value tag tables."""
+    n_points = len(node.values)
+    for i, lon in enumerate(node.values):
+        raw_tags = node.tags_of_point(i) if hasattr(node, "tags_of_point") else getattr(node, "tags", ())
+        tags = sorted((parse_tag(tag) for tag in raw_tags), key=lambda t: tag_sort_key(t[0]))
+        yield lon, list(node.result[i::n_points]), tags
 
 
 def check_tag_count(tags_per_point, n_points) -> None:
@@ -857,9 +866,8 @@ class Encoder(ABC):
 
                 self._walk_tree(child, fields, coords, mars_metadata, range_dict, date_key=date_key)
         else:
-            emit_leaf(
-                [(fields["lat"], lon) for lon in tree.values], tree.result, [node_tags(tree)] * len(tree.values)
-            )
+            for lon, result, tags in legacy_point_results(tree):
+                emit_leaf([(fields["lat"], lon)], result, [tags])
 
     def walk_tree_reforecast(self, tree, fields, coords, mars_metadata, range_dict):
         """Walk a reforecast tree; see :meth:`_walk_tree_reforecast` for the layout and :meth:`walk_tree` for nulls."""
@@ -1000,7 +1008,8 @@ class Encoder(ABC):
 
                 self._walk_tree_reforecast(child, fields, coords, mars_metadata, range_dict)
         else:
-            emit_leaf(fields["lat"], tree.values, tree.result, node_tags(tree))
+            for lon, result, tags in legacy_point_results(tree):
+                emit_leaf(fields["lat"], [lon], result, tags)
 
     def walk_tree_step(self, tree, fields, coords, mars_metadata, range_dict):
         """Walk a tree with independent ``date``/``time`` axes; see :meth:`walk_tree` for nulls."""
@@ -1130,7 +1139,8 @@ class Encoder(ABC):
 
                 self._walk_tree_step(child, fields, coords, mars_metadata, range_dict)
         else:
-            emit_leaf_step(fields["lat"], tree.values, tree.result, node_tags(tree))
+            for lon, result, tags in legacy_point_results(tree):
+                emit_leaf_step(fields["lat"], [lon], result, tags)
 
     def walk_tree_month(self, tree, fields, coords, mars_metadata, range_dict, _ctx=None):
         """Walk the result tree for monthly-mean streams (e.g. clmn); see :meth:`_walk_tree_month`.
@@ -1312,7 +1322,8 @@ class Encoder(ABC):
 
                 self._walk_tree_month(child, fields, coords, mars_metadata, range_dict, _ctx=child_ctx)
         else:
-            emit_leaf_month(fields["lat"], tree.values, tree.result, node_tags(tree))
+            for lon, result, tags in legacy_point_results(tree):
+                emit_leaf_month(fields["lat"], [lon], result, tags)
 
     def add_coverages_by_tag(self, mars_metadata, coords, values, tags, n_levels=1, include_z=False):
         """Add one MultiPoint coverage per tag index, holding only that tag's points.
@@ -1457,7 +1468,9 @@ class Encoder(ABC):
         def recurse(node, path):
             children = node.children
             if len(children) == 0:
-                emit(path, node.result, node_tags(node))
+                for lon, result, tags in legacy_point_results(node):
+                    point_path = [(name, (lon,) if name == "longitude" else values) for name, values in path]
+                    emit(point_path, result, tags)
                 return
             for child in children:
                 if is_bulk_node(child):

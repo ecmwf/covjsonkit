@@ -24,8 +24,8 @@ from conftest import (
     reforecast_separate_datetime_vertical_tree,
     tip,
 )
-from polytope_feature.datacube.tensor_index_tree import TensorIndexTree
 from label_assertions import pointseries_view
+from polytope_feature.datacube.tensor_index_tree import TensorIndexTree
 
 from covjsonkit.api import Covjsonkit
 from covjsonkit.encoder.encoder import expand_points_by_tags, node_tags, parse_tag

@@ -12,6 +12,7 @@ from .encoder import (
     expand_points_by_tags,
     expand_tags,
     iso_utc,
+    legacy_point_results,
     node_tags,
     range_shape,
     reference_datetime,
@@ -151,9 +152,7 @@ class TimeSeries(Encoder):
         self.add_multipoint_range(new_coverage, t_values, composite, values)
         if self._multipoint_tags and any(self._multipoint_tags):
             new_coverage["mars:pointCompositeIndices"] = (
-                [[i * n_levels + level for level in range(n_levels)] for i in indices]
-                if include_z
-                else indices
+                [[i * n_levels + level for level in range(n_levels)] for i in indices] if include_z else indices
             )
             labels = [label for _, label in entries]
             if any(label is not None for label in labels):
@@ -750,7 +749,9 @@ class TimeSeries(Encoder):
             children = node.children
             if len(children) == 0:
                 # Leaf longitude node: ``path`` already carries latitude/longitude.
-                emit(path, node.result, node_tags(node))
+                for lon, result, tags in legacy_point_results(node):
+                    point_path = [(name, (lon,) if name == "longitude" else values) for name, values in path]
+                    emit(point_path, result, tags)
                 return
             for child in children:
                 if is_bulk_node(child):
