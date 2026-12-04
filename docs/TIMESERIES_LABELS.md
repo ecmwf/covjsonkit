@@ -1,0 +1,79 @@
+# Timeseries labels and duplicate points
+
+Status: 4 December 2026. polytope-mars #105 is merged; covjsonkit #154 and
+polytope-mars #125 are open. Timeseries MultiPointSeries (#132) is merged to
+covjsonkit develop. This replaces the old exploratory notes: repeated user labels
+are **not** accepted, and MPS now has an implemented mapping in #154, pending owner
+review. See [LABELS_GUIDE.md](LABELS_GUIDE.md) for the request interface.
+
+## One identity per request
+
+polytope-mars builds a union of single-point nearest-neighbour selections using
+`tagged_point_union`. Request i carries `(i, label_i)`; when labels were omitted
+it carries `(i, None)`. The index distinguishes duplicate requests even without
+user labels. A label alone is not a request identity.
+
+The union is an implementation detail, not an extra request key. Historical
+multi-point-Point benchmarks are not a current performance guarantee. Producers
+must preserve tags of the cells actually selected, not cells merely examined by
+nearest-neighbour search.
+
+## A cell is not a request
+
+Suppose three requests are Reading, Bonn South and Bonn North, with both Bonn
+points snapping to one cell. The unique composite is ordered Bonn, Reading:
+
+```json
+{"composite": {"dataType": "tuple", "coordinates": ["x", "y"],
+               "values": [[7.11, 50.74], [-0.98, 51.45]]}}
+```
+
+The coverage-level mapping is:
+
+```json
+{"mars:pointCompositeIndices": [1, 0, 0],
+ "mars:pointLabels": ["reading", "bonn-south", "bonn-north"]}
+```
+
+For two levels per cell, composite entries are point-major then level and the
+mapping becomes `[[2,3],[0,1],[0,1]]`. The domain stores values once; a consumer
+expands request identities using the indices. Two requested points on one cell
+therefore still select MPS in #154. Single-request PointSeries retains its old
+coverage layout; explicitly forced single-point MPS uses a mapping.
+
+**Pending owner review:** the coverage-level names and scalar-surface/array-with-z
+shape above are exactly #154's implementation, provisionally accepted for the
+integration. No alternate mapping or sentinel is defined by this document.
+
+## Missing data and order
+
+- Indexed point results follow request order, not grid/tree order. MPS's unique
+  composite remains latitude/longitude sorted; its mapping restores request order.
+- A known selected cell without values stays with null ranges when other cells
+  have data. Its label and mapping are not shifted to another cell.
+- covjsonkit #155 (open) handles wholly absent fields/instants/parameters and an
+  entirely absent result separately, including empty collections.
+- PointSeries/position/profile duplicate requests have separate coverages as
+  required by their normal field splits. MPS duplicates have separate mapping
+  entries, not duplicate domain tuples.
+
+## Tags must stay aligned with values
+
+Consumers read per-point tags from bulk or compressed-longitude nodes via
+`tags_of_point(i)` when available. A node's union of tags is not a per-value map.
+Old node-only compressed leaves can be ambiguous; no decoder can recover request
+identity once an upstream producer has lost it. Latitude-node tags must not be
+used as if they belonged to every longitude in the row.
+
+## Decoding and tests
+
+#156 (open) expands MPS mappings into canonical request-order points and optional
+labels shared across times, members and levels. `legacy=True` preserves #154's
+old decoder output, including mapped MPS expansion. FieldLists do not retain
+per-point labels. See [xarray_refactor_design.md](xarray_refactor_design.md).
+
+polytope-mars #125 tests real in-memory slicing, duplicates, null cells, order,
+polygon overlap and MPS member/run/level behavior. Its capability probe skips
+output assertions with an encoder that does not read tags; setting
+`POLYTOPE_MARS_REQUIRE_LABEL_OUTPUT=1` makes absent support an error instead.
+These tests are not a real-FDB or performance claim.
