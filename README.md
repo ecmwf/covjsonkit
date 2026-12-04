@@ -86,6 +86,94 @@ encoder = Covjsonkit().encode("CoverageCollection", "BoundingBox")
 res = encoder.from_polytope(polytope_output)
 ```
 
+### Streaming encoder
+
+`covjsonkit.stream.CovjsonStreamEncoder` writes a CoverageJSON document piece by piece from a stream of blocks (a header, then per field group its coordinates, values and an end marker). Use it when the result can be too large to build as one Python object; it is the encoder [polytope-mars](https://github.com/ecmwf/polytope-mars) uses for its `covjson` output format. It needs no polytope dependency: the blocks are read by their attributes only (see [Blocks](#blocks)).
+
+What is bounded, and what is not:
+
+* The array text (coordinates and values) of the streamed domains (`MultiPoint`, and `Trajectory` with `time_axis == "hdate"`) is sliced into fragments of at most `max_fragment_bytes` (8 MiB by default), each holding at least one point. The encoder never holds the text of a whole streamed block.
+* Structural fragments (the collection's opening, a coverage's opening with its metadata and `t` axis, range headers and closers, the closing `referencing` and `parameters`) are written whole and are **not** capped by `max_fragment_bytes`.
+* A streamed group with several levels keeps the coordinates of the whole group until its values start.
+* The buffered domains (`PointSeries`, `VerticalProfile`, `Trajectory` other than `hdate`) keep all their groups, arrays included, and serialise all their coverages in `end()`; they are expected to be small.
+* The arrays of the blocks themselves are held by the caller.
+
+> \[!NOTE\]
+> The stream encoder currently writes the **legacy covjsonkit 0.2.26 CoverageJSON layout** (`latitude`/`longitude`/`levelist` axes or a `composite` tuple axis with those coordinates, a single CRS84 `referencing` entry, one-dimensional ranges, composite tuples ordered `[lat, lon, level]`, or `[t, lat, lon, level]` for buffered `Trajectory`), **not** the OGC-spec-compliant layout of the `develop` branch. This is expected to change to the spec layout in a later release.
+
+#### Protocol
+
+```Python
+from covjsonkit.stream import CovjsonStreamEncoder
+
+encoder = CovjsonStreamEncoder()                    # one instance per document
+with open("result.covjson", "wb") as out:
+    out.write(encoder.begin(header))                # opens the collection
+    for block in blocks:
+        for fragment in encoder.encode_iter(block): # bytes; array text at most max_fragment_bytes each
+            out.write(fragment)
+    out.write(encoder.end())                        # closes the collection
+```
+
+* `begin(header)` returns the opening bytes and must be called first.
+* `encode_iter(block)` returns a generator of the block's fragments (`bytes`). The fragments of a block must be consumed **completely and in order** before the next block is passed to the encoder, because the encoder's state advances as they are produced. `encode(block)` is the buffered equivalent (`b"".join(encode_iter(block))`) and returns one `bytes` per block.
+* `end()` returns the closing bytes and is **mandatory**: without it the output is not valid JSON. For the buffered domains (below) it also writes all the coverages.
+* The document is the concatenation of everything returned, in order. It is served as `content_type = "application/prs.coverage+json"`; `file_extension = "covjson"`. Both are attributes of the encoder.
+* Missing values (NaN) are written as `null`.
+
+#### `max_fragment_bytes`
+
+The largest size of a fragment of array text from `encode_iter` (see above for what it does not cover). It defaults to 8 MiB (`covjsonkit.stream.DEFAULT_MAX_FRAGMENT_BYTES`) and can be given in two places:
+
+* as the constructor argument: `CovjsonStreamEncoder(max_fragment_bytes=1_000_000)`;
+* in the `config` dictionary: `CovjsonStreamEncoder({"max_fragment_bytes": 1_000_000})`. The encoder reads `config["max_fragment_bytes"]`, and when that value is truthy it **overrides** the constructor argument; a falsy value (`None`, `0`, `""`, `False`) is ignored and the argument is used. polytope-mars passes the `encoders.covjson` section of its configuration as this dictionary (the key is read from that section, not from `encoders` itself; note that the `CovjsonEncoderConfig` model of the polytope-mars version this was written against declares only `param_db`, so the key has to be declared there to be passed on).
+
+The chosen value (the config value if truthy, else the argument) is converted with `int()` and the result must be positive, otherwise the constructor raises:
+
+* accepted: integers; floats are truncated (`1.5` becomes 1); integer strings (`"7"`); `True` (as 1);
+* `ValueError`: values `int()` cannot convert (`"1.5"`, `"x"`, `nan`, `None` or another non-number given as the argument), and a result of 0 or less (`0.5` becomes 0 and is rejected);
+* `OverflowError`: `inf` (raised by `int()` as it is).
+
+The limit is met by slicing the arrays of a block, and a fragment always holds at least one point, so a single point can exceed a limit smaller than its text.
+
+#### Domain types
+
+| `header.domain_type` | Written |
+| --- | --- |
+| `MultiPoint` | streamed as the blocks arrive |
+| `Trajectory` with `time_axis == "hdate"` | streamed as the blocks arrive |
+| `PointSeries`, `VerticalProfile`, other `Trajectory` | buffered and written by `end()` (expected to be small; their coverages cut across field groups: PointSeries is point-major by default (or series-major), Trajectory writes one coverage per series) |
+| anything else, including `shapefile` | not supported: `end()` raises `ValueError("Unsupported domain type ...")` once the stream held a *completed* group (one with its group end; an unfinished group is filtered out, and a stream without completed groups ends as an empty collection) |
+
+A header with `domain_type` `"shapefile"` is announced as `MultiPoint` by `begin()` but is nevertheless not supported.
+
+#### Errors
+
+* `RuntimeError`: `end()` called before `begin()`; in a streamed domain, a values block before the coordinates of its group.
+* `ValueError` (`OverflowError` for `inf`): invalid `max_fragment_bytes` (when the encoder is created); unsupported domain type (from `end()`, only once a completed group was buffered).
+* `encode_iter` is lazy: the checks of a block run when its fragments are consumed, not when `encode_iter` is called.
+
+#### Blocks
+
+The authoritative definitions are the dataclasses in polytope-mars' `polytope_mars/blocks.py`; the encoder only needs these attributes:
+
+| Object | Attributes |
+| --- | --- |
+| header | `feature_type`, `domain_type`, `time_axis`, `parameters` (each with `id`, `shortname`, `name`, `unit`, `description`), `referencing_coordinates`, `extra` |
+| group (`block.group`) | `index`, `t`, `params`, `levels`, `n_points`, `mars_metadata` |
+| coordinates block | `group`, `lat`, `lon` (float arrays) |
+| values block | `group`, `param`, `level`, `values` (float array, NaN = missing) |
+| group end | `group` only |
+
+Per group the order is: coordinates, then the values of every parameter at every level, then the group end. A block is recognised by its attributes: with `lat` it is a coordinates block, with `values` and `param` a values block, anything else ends its group. Further rules:
+
+* an empty `group.levels` means the single level 0;
+* `group.n_points` is the number of horizontal points of the group: the total length of `lat` over its coordinates blocks (the points per parameter and level). Only the streamed domains use it: they write `[n_points * max(1, len(levels))]` as the `shape` of each range before its values are known, and do not check it against the values actually sent, so a wrong `n_points` gives a wrong `shape`. The buffered domains ignore it and derive their range shapes from the layout of the domain;
+* a group is identified by the *object* identity of `block.group` (not `group.index`): a block whose `group` is a different object from the previous block's starts a new group. In the streamed domains a group is one coverage; the buffered domains build coverages from the groups in `end()`, combining consecutive groups with equal `mars_metadata` and `levels` into one series (`PointSeries`, `Trajectory`) and expanding one group into several coverages (one per point, and per level for `PointSeries`; `VerticalProfile` one per point and group). A group without its group end is not written by the buffered domains;
+* a values block's `param` must be the `id` of one of the header's `parameters`.
+
+See the docstring of `covjsonkit/stream.py` for the details.
+
 ### Config
 
 Covjsonkit uses a config to determine what parameter metadata to use, an example can be found in [example_config.json](example_config.json). This will automatically be loaded at runtime to point to the correct parameter metadata files.
