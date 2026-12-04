@@ -1,0 +1,75 @@
+{
+  "datasets": [
+    {
+      "attrs": {
+        "Forecast date": "2026-05-01T00:00:00Z",
+        "anoffset": 18,
+        "class": "ce",
+        "domain": "g",
+        "expver": "8888",
+        "levelist": 0,
+        "levtype": "sfc",
+        "model": "lisflood",
+        "number": 0,
+        "origin": "ecmf",
+        "stream": "efas",
+        "type": "fu"
+      },
+      "variables": {
+        "datetime": {
+          "attrs": {},
+          "dims": [
+            "datetime"
+          ],
+          "dtype": "<U20"
+        },
+        "dis06": {
+          "attrs": {
+            "long_name": "dis06",
+            "type": "Parameter",
+            "units": "m**3 s**-1"
+          },
+          "dims": [
+            "latitude",
+            "longitude",
+            "number",
+            "datetime",
+            "t"
+          ],
+          "dtype": "float64"
+        },
+        "latitude": {
+          "attrs": {},
+          "dims": [
+            "latitude"
+          ],
+          "dtype": "float64"
+        },
+        "longitude": {
+          "attrs": {},
+          "dims": [
+            "longitude"
+          ],
+          "dtype": "float64"
+        },
+        "number": {
+          "attrs": {},
+          "dims": [
+            "number"
+          ],
+          "dtype": "int64"
+        },
+        "t": {
+          "attrs": {},
+          "dims": [
+            "t"
+          ],
+          "dtype": "datetime64[ns]"
+        }
+      }
+    }
+  ],
+  "domainType": "PointSeries",
+  "length": 1,
+  "return_type": "Dataset"
+}

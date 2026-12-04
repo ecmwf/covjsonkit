@@ -1,4 +1,5 @@
 import pandas as pd
+
 import xarray as xr
 
 from .decoder import Decoder, nulls_as_nan
@@ -109,7 +110,7 @@ class Position(Decoder):
 
     # function to convert covjson to xarray dataset
     @nulls_as_nan
-    def to_xarray(self):
+    def _to_xarray_legacy(self):
         if not all("Forecast date" in cov.get("mars:metadata", {}) for cov in self.covjson["coverages"]):
             # Reanalysis (efcl) coverages carry only valid times on ``t``.
             return TimeSeries._to_xarray_no_forecast_date(self)

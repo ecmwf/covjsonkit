@@ -1,0 +1,226 @@
+{
+  "type": "CoverageCollection",
+  "domainType": "VerticalProfile",
+  "coverages": [
+    {
+      "mars:metadata": {
+        "class": "od",
+        "Forecast date": "2025-01-01T00:00:00Z",
+        "domain": "g",
+        "expver": "0001",
+        "levtype": "pl",
+        "step": 0,
+        "stream": "oper",
+        "type": "an",
+        "levelist": 1000,
+        "number": 0,
+        "label": "Missing"
+      },
+      "type": "Coverage",
+      "domain": {
+        "type": "Domain",
+        "axes": {
+          "x": {
+            "values": [
+              12.0
+            ]
+          },
+          "y": {
+            "values": [
+              50.0
+            ]
+          },
+          "z": {
+            "values": [
+              1000,
+              850
+            ]
+          },
+          "t": {
+            "values": [
+              "2025-01-01T00:00:00Z"
+            ]
+          }
+        }
+      },
+      "ranges": {
+        "t": {
+          "type": "NdArray",
+          "dataType": "float",
+          "shape": [
+            2
+          ],
+          "axisNames": [
+            "z"
+          ],
+          "values": [
+            null,
+            null
+          ]
+        }
+      }
+    },
+    {
+      "mars:metadata": {
+        "class": "od",
+        "Forecast date": "2025-01-01T00:00:00Z",
+        "domain": "g",
+        "expver": "0001",
+        "levtype": "pl",
+        "step": 0,
+        "stream": "oper",
+        "type": "an",
+        "levelist": 1000,
+        "number": 0,
+        "label": "West"
+      },
+      "type": "Coverage",
+      "domain": {
+        "type": "Domain",
+        "axes": {
+          "x": {
+            "values": [
+              11.0
+            ]
+          },
+          "y": {
+            "values": [
+              48.0
+            ]
+          },
+          "z": {
+            "values": [
+              1000,
+              850
+            ]
+          },
+          "t": {
+            "values": [
+              "2025-01-01T00:00:00Z"
+            ]
+          }
+        }
+      },
+      "ranges": {
+        "t": {
+          "type": "NdArray",
+          "dataType": "float",
+          "shape": [
+            2
+          ],
+          "axisNames": [
+            "z"
+          ],
+          "values": [
+            1.0,
+            2.0
+          ]
+        }
+      }
+    },
+    {
+      "mars:metadata": {
+        "class": "od",
+        "Forecast date": "2025-01-01T00:00:00Z",
+        "domain": "g",
+        "expver": "0001",
+        "levtype": "pl",
+        "step": 0,
+        "stream": "oper",
+        "type": "an",
+        "levelist": 1000,
+        "number": 0,
+        "label": "Duplicate"
+      },
+      "type": "Coverage",
+      "domain": {
+        "type": "Domain",
+        "axes": {
+          "x": {
+            "values": [
+              11.0
+            ]
+          },
+          "y": {
+            "values": [
+              48.0
+            ]
+          },
+          "z": {
+            "values": [
+              1000,
+              850
+            ]
+          },
+          "t": {
+            "values": [
+              "2025-01-01T00:00:00Z"
+            ]
+          }
+        }
+      },
+      "ranges": {
+        "t": {
+          "type": "NdArray",
+          "dataType": "float",
+          "shape": [
+            2
+          ],
+          "axisNames": [
+            "z"
+          ],
+          "values": [
+            1.0,
+            2.0
+          ]
+        }
+      }
+    }
+  ],
+  "referencing": [
+    {
+      "coordinates": [
+        "x",
+        "y"
+      ],
+      "system": {
+        "type": "GeographicCRS",
+        "id": "http://www.opengis.net/def/crs/OGC/1.3/CRS84"
+      }
+    },
+    {
+      "coordinates": [
+        "z"
+      ],
+      "system": {
+        "type": "VerticalCRS"
+      }
+    },
+    {
+      "coordinates": [
+        "t"
+      ],
+      "system": {
+        "type": "TemporalRS",
+        "calendar": "Gregorian"
+      }
+    }
+  ],
+  "parameters": {
+    "t": {
+      "type": "Parameter",
+      "description": {
+        "en": "<p>This parameter is the temperature in the atmosphere.<br><br>It has units of kelvin (K). Temperature measured in kelvin can be converted to degrees Celsius (°C) by subtracting 273.15.<br><br>This parameter is available on multiple levels through the atmosphere.</p>"
+      },
+      "unit": {
+        "symbol": "K"
+      },
+      "observedProperty": {
+        "id": "t",
+        "label": {
+          "en": "Temperature"
+        }
+      }
+    }
+  }
+}

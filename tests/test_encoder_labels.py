@@ -394,7 +394,7 @@ class TestVerticalProfileLabels:
 
 
 def decoded(covjson):
-    ds = Covjsonkit().decode(covjson).to_xarray()
+    ds = Covjsonkit().decode(covjson).to_xarray(legacy=True)
     return ds if isinstance(ds, list) else [ds]
 
 

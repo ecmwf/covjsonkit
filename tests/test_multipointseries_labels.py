@@ -62,7 +62,7 @@ def test_mapping_request_order_duplicates_nulls(method, labelled):
         assert "mars:pointLabels" not in cov
     assert cov["ranges"]["2t"]["shape"] == [2, 2]
     assert cov["ranges"]["2t"]["values"] == [1.0, None, 2.0, None]
-    ds = Covjsonkit().decode(cj).to_xarray()
+    ds = Covjsonkit().decode(cj).to_xarray(legacy=True)
     assert dict(ds.sizes) == {"t": 2, "points": 3}
     assert ds.longitude.values.tolist() == [12.0, 11.0, 11.0]
     assert np.isnan(ds["2t"].values[:, 0]).all()
@@ -110,7 +110,7 @@ def test_multilevel_mapping_and_decoder():
     assert cov["mars:pointCompositeIndices"] == [[2, 3], [0, 1], [0, 1]]
     assert cov["mars:pointLabels"] == ["C", "A", "B"]
     assert cov["ranges"]["t"]["values"] == [1.0, 2.0, 3.0, 4.0]
-    ds = Covjsonkit().decode(cj).to_xarray()
+    ds = Covjsonkit().decode(cj).to_xarray(legacy=True)
     assert dict(ds.sizes) == {"t": 1, "points": 3, "levelist": 2}
     assert ds["T"].values.tolist() == [[[3.0, 4.0], [1.0, 2.0], [1.0, 2.0]]]
 

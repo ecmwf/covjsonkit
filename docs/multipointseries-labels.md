@@ -46,11 +46,13 @@ still produce MultiPointSeries with a one-cell composite and mapping `[0, 0]`.
 
 ## Decoder
 
-The current (legacy-layout) `to_xarray()` expands the mapping into request-order
-`points`, duplicates the referenced values, preserves nulls as NaN and adds an
-optional `label` coordinate on `points`. Multi-level data retains the levelist
-dimension. Multiple member/run coverages remain a list of datasets, as in #132.
-The `legacy=True` keyword itself arrives with #148's xarray refactor.
+Both `to_xarray()` and `to_xarray(legacy=True)` expand mappings into request-order
+`points`, duplicate referenced values, preserve nulls as NaN and add an optional
+`label` coordinate on `points`. Multi-level data retains the levelist dimension.
+The default returns one canonical Dataset with forecast_reference_time/step
+(or valid_time when the run is unknown), optional number/levelist, then points.
+`legacy=True` keeps the pre-refactor layouts, including the list of datasets
+for several member/run coverages. Its mapping expansion is unchanged from #154.
 GeoJSON/get_coordinates continue describing the unique domain cells; clients
 requiring request identities should read the extension members or use xarray.
 

@@ -5,8 +5,9 @@ try:
     from rasterio.transform import from_origin
 except ImportError:
     rasterio = None
-import xarray as xr
 from scipy.spatial import cKDTree
+
+import xarray as xr
 
 from ..encoder.encoder import sort_step_values
 from .decoder import Decoder, nulls_as_nan
@@ -153,7 +154,7 @@ class BoundingBox(Decoder):
         return geojson
 
     @nulls_as_nan
-    def to_xarray(self):
+    def _to_xarray_legacy(self):
         # One dataset per requested area when several (e.g. labelled polygons) are present
         return self._to_xarray_per_area()
 

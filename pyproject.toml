@@ -38,6 +38,9 @@ geo = [
     "rasterio",
     "shapely",
 ]
+earthkit = [
+    "earthkit-data>=1.3",
+]
 tests = [
     "pytest",
     "polytope-python",

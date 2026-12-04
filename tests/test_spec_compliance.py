@@ -176,8 +176,8 @@ class TestDecoderBackwardsCompatibility:
         new_covjson = Covjsonkit().encode("CoverageCollection", "PointSeries").from_polytope(tree_factory())
         legacy_covjson = _to_legacy(new_covjson)
 
-        new_ds = Covjsonkit().decode(new_covjson).to_xarray()
-        legacy_ds = Covjsonkit().decode(legacy_covjson).to_xarray()
+        new_ds = Covjsonkit().decode(new_covjson).to_xarray(legacy=True)
+        legacy_ds = Covjsonkit().decode(legacy_covjson).to_xarray(legacy=True)
 
         assert new_ds.identical(legacy_ds)
 
@@ -193,8 +193,8 @@ class TestDecoderBackwardsCompatibility:
         new_covjson = Covjsonkit().encode("CoverageCollection", "PointSeries").from_polytope_month(_month_tree())
         legacy_covjson = _to_legacy(new_covjson)
 
-        new_ds = Covjsonkit().decode(new_covjson).to_xarray()
-        legacy_ds = Covjsonkit().decode(legacy_covjson).to_xarray()
+        new_ds = Covjsonkit().decode(new_covjson).to_xarray(legacy=True)
+        legacy_ds = Covjsonkit().decode(legacy_covjson).to_xarray(legacy=True)
 
         assert new_ds.identical(legacy_ds)
 
@@ -230,8 +230,8 @@ class TestPositionSpecCompliance:
         new_covjson = Covjsonkit().encode("CoverageCollection", "Position").from_polytope(tree_factory())
         legacy_covjson = _to_legacy(new_covjson)
 
-        new_ds = Covjsonkit().decode(new_covjson).to_xarray()
-        legacy_ds = Covjsonkit().decode(legacy_covjson).to_xarray()
+        new_ds = Covjsonkit().decode(new_covjson).to_xarray(legacy=True)
+        legacy_ds = Covjsonkit().decode(legacy_covjson).to_xarray(legacy=True)
 
         assert new_ds.identical(legacy_ds)
 
@@ -270,8 +270,8 @@ class TestVerticalProfileSpecCompliance:
         )
         legacy_covjson = _to_legacy(new_covjson)
 
-        new_ds = Covjsonkit().decode(new_covjson).to_xarray()
-        legacy_ds = Covjsonkit().decode(legacy_covjson).to_xarray()
+        new_ds = Covjsonkit().decode(new_covjson).to_xarray(legacy=True)
+        legacy_ds = Covjsonkit().decode(legacy_covjson).to_xarray(legacy=True)
 
         assert new_ds.identical(legacy_ds)
 
@@ -369,8 +369,8 @@ class TestBoundingBoxSpecCompliance:
         new_covjson = Covjsonkit().encode("CoverageCollection", "BoundingBox").from_polytope(tree_factory())
         legacy_covjson = _to_legacy_composite(new_covjson)
 
-        new_ds = Covjsonkit().decode(new_covjson).to_xarray()
-        legacy_ds = Covjsonkit().decode(legacy_covjson).to_xarray()
+        new_ds = Covjsonkit().decode(new_covjson).to_xarray(legacy=True)
+        legacy_ds = Covjsonkit().decode(legacy_covjson).to_xarray(legacy=True)
 
         assert new_ds.identical(legacy_ds)
 
@@ -619,8 +619,8 @@ class TestGridSpecCompliance:
         new_covjson = Covjsonkit().encode("CoverageCollection", "Grid").from_polytope(tree_factory())
         legacy_covjson = _to_legacy_grid(new_covjson)
 
-        new_ds = Covjsonkit().decode(new_covjson).to_xarray()
-        legacy_ds = Covjsonkit().decode(legacy_covjson).to_xarray()
+        new_ds = Covjsonkit().decode(new_covjson).to_xarray(legacy=True)
+        legacy_ds = Covjsonkit().decode(legacy_covjson).to_xarray(legacy=True)
 
         assert new_ds.identical(legacy_ds)
         assert "latitude" in new_ds.coords

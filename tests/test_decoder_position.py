@@ -18,7 +18,7 @@ class TestPositionDecoder:
         # Change domainType to position to use Position decoder
         covjson["domainType"] = "position"
 
-        ds = Covjsonkit().decode(covjson).to_xarray()
+        ds = Covjsonkit().decode(covjson).to_xarray(legacy=True)
 
         # Parameter 't' should be renamed to 'T' to avoid collision with time dimension
         assert "T" in ds.data_vars, f"Expected 'T' in data_vars, got {list(ds.data_vars)}"
