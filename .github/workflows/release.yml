@@ -18,10 +18,13 @@ on:
   release:
     types: [created]
 
+permissions:
+  contents: read
+
 jobs:
-  deploy:
+  build:
     if: ${{ github.event_name == 'release' }}
-    name: Upload to Pypi
+    name: Build distributions
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -33,10 +36,28 @@ jobs:
         run: |
           python -m pip install --upgrade pip
           pip install build twine
-      - name: Build and publish
-        env:
-          TWINE_USERNAME: "__token__"
-          TWINE_PASSWORD: ${{ secrets.PYPI_API_TOKEN }}
+      - name: Build distributions
         run: |
           python -m build
-          twine upload dist/*
+          twine check dist/*
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: pypi-dist
+          path: dist/
+          if-no-files-found: error
+
+  deploy:
+    if: ${{ github.event_name == 'release' }}
+    needs: build
+    name: Upload to Pypi
+    runs-on: ubuntu-latest
+    environment: pypi
+    permissions:
+      id-token: write
+    steps:
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          name: pypi-dist
+          path: dist/
+      - name: Publish to PyPI
+        uses: pypa/gh-action-pypi-publish@dc37677b2e1c63e2034f94d8a5b11f265b73ba33 # v1.14.2
