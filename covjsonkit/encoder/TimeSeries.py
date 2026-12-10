@@ -6,11 +6,18 @@ import pandas as pd
 
 from .encoder import (
     Encoder,
+    add_label,
     anoffset_timedelta,
+    bulk_point_tags,
+    expand_points_by_tags,
+    expand_tags,
     iso_utc,
+    legacy_point_results,
+    node_tags,
     range_shape,
     reference_datetime,
     set_forecast_date,
+    tag_sort_key,
     valid_datetime,
     valid_time,
 )
@@ -43,6 +50,12 @@ class TimeSeries(Encoder):
         # Provisional; finalised once the point count is known.
         self.covjson["domainType"] = "MultiPointSeries" if self.force_multi else "PointSeries"
         self.covjson["coverages"] = []
+        self._multipoint_tags = None
+
+    def _configure_points(self, coords, points):
+        self._multipoint_tags = coords.get("tags")
+        entries = expand_points_by_tags(self._multipoint_tags, points)
+        return self.force_multi or len(entries) > 1
 
     def add_coverage(self, mars_metadata, coords, values, include_z=False):
         new_coverage = {}
@@ -104,6 +117,30 @@ class TimeSeries(Encoder):
             levels: the level values (``include_z`` only) crossed with every point;
                 all levels live in this one coverage.
         """
+        # Keep each grid cell once, sorted latitude then longitude. Reorder values
+        # with it; request identity is represented separately from the domain.
+        first_indices = {}
+        for i, point in enumerate(points):
+            first_indices.setdefault(tuple(point), i)
+        unique = sorted(first_indices, key=lambda p: (p[1], p[0]))
+        source = [first_indices[cell] for cell in unique]
+        output_indices = {point: i for i, point in enumerate(unique)}
+        n_levels = len(levels) if include_z else 1
+        old_width = len(points) * n_levels
+        values = {
+            para: [
+                flat[t * old_width + i * n_levels + level]
+                for t in range(len(t_values))
+                for i in source
+                for level in range(n_levels)
+            ]
+            for para, flat in values.items()
+        }
+        entries = expand_points_by_tags(self._multipoint_tags, len(points))
+        indices = [output_indices[tuple(points[i])] for i, _ in entries]
+        points = [list(p) for p in unique]
+        mars_metadata = dict(mars_metadata)
+        mars_metadata.pop("label", None)
         new_coverage = {
             "mars:metadata": {},
             "type": "Coverage",
@@ -113,6 +150,13 @@ class TimeSeries(Encoder):
         self.add_mars_metadata(new_coverage, mars_metadata)
         composite = self.add_multipoint_domain(new_coverage, t_values, points, include_z, levels)
         self.add_multipoint_range(new_coverage, t_values, composite, values)
+        if self._multipoint_tags and any(self._multipoint_tags):
+            new_coverage["mars:pointCompositeIndices"] = (
+                [[i * n_levels + level for level in range(n_levels)] for i in indices] if include_z else indices
+            )
+            labels = [label for _, label in entries]
+            if any(label is not None for label in labels):
+                new_coverage["mars:pointLabels"] = labels
         self.covjson["coverages"].append(new_coverage)
 
     def add_multipoint_domain(self, coverage, t_values, points, include_z=False, levels=None):
@@ -216,7 +260,7 @@ class TimeSeries(Encoder):
 
         t_values = [iso_utc(stamp) for stamp, _, _ in stamp_order]
 
-        use_multi = self.force_multi or points > 1
+        use_multi = self._configure_points(coords[first_date], points)
         self.covjson["domainType"] = "MultiPointSeries" if use_multi else "PointSeries"
 
         if use_multi:
@@ -255,7 +299,7 @@ class TimeSeries(Encoder):
                 self.add_multipoint_coverage(mm, t_values, pts, val_dict, include_z=include_z, levels=levels)
             return self.covjson
 
-        for i in range(points):
+        for i, label in expand_points_by_tags(coords[first_date].get("tags"), points):
             lat = coords[first_date]["composite"][i][0]
             lon = coords[first_date]["composite"][i][1]
             for level in fields["levels"]:
@@ -277,6 +321,7 @@ class TimeSeries(Encoder):
                     mm["levelist"] = level
                     mm.pop("step", None)
                     mm.pop("Forecast date", None)
+                    add_label(mm, label)
                     coord_entry = {
                         "latitude": [lat],
                         "longitude": [lon],
@@ -343,6 +388,10 @@ class TimeSeries(Encoder):
     def from_polytope(self, result, date_key: str = "date", reforecast: bool = False) -> dict:
         """Encode a polytope ``TensorIndexTree`` result into a PointSeries CoverageJSON collection.
 
+        A requested point whose values are all ``None`` is not dropped: it is emitted, in request
+        order, with its label and ``null`` range values. Only a date with no data for any point is
+        omitted (``ValueError`` if there is none left). See ``docs/TIMESERIES_LABELS.md``.
+
         Args:
             result: The polytope ``TensorIndexTree`` containing the data to be converted.
             date_key: Tree axis name to treat as the time dimension
@@ -402,7 +451,7 @@ class TimeSeries(Encoder):
 
         # Emit-time output-shape decision: force MultiPointSeries when requested,
         # otherwise auto-upgrade PointSeries -> MultiPointSeries for multi-point requests.
-        use_multi = self.force_multi or points > 1
+        use_multi = self._configure_points(coords[fields["dates"][0]], points)
         self.covjson["domainType"] = "MultiPointSeries" if use_multi else "PointSeries"
 
         for date in fields["dates"]:
@@ -481,7 +530,7 @@ class TimeSeries(Encoder):
                     mm.pop("step", None)
                     self.add_multipoint_coverage(mm, t_values, pts, val_dict, include_z=include_z, levels=levels)
         else:
-            for i, point in enumerate(range(points)):
+            for i, label in expand_points_by_tags(coords[fields["dates"][0]].get("tags"), points):
                 for date in fields["dates"]:
                     for level in fields["levels"]:
                         for num in fields["number"]:
@@ -507,6 +556,7 @@ class TimeSeries(Encoder):
                             mm["levelist"] = level
                             coordinates[date][i]["levelist"] = [level]
                             del mm["step"]
+                            add_label(mm, label)
                             self.add_coverage(mm, coordinates[date][i], val_dict, include_z)
 
         end = time.time()
@@ -532,6 +582,10 @@ class TimeSeries(Encoder):
         Backward compatible with the legacy tree where ``time`` was pre-merged
         into ``hdate`` (no separate ``time`` node) and ``hdate`` was branched:
         the timestamps then reduce to ``hdate + step``.
+
+        A requested point whose values are all ``None`` is not dropped: it is emitted, in request
+        order, with its label and ``null`` range values. Only a date with no data for any point is
+        omitted (``ValueError`` if there is none left). See ``docs/TIMESERIES_LABELS.md``.
         """
         import itertools
 
@@ -567,6 +621,8 @@ class TimeSeries(Encoder):
         # still appears (as nulls) in a MultiPointSeries composite.
         requested_points = []
         requested_levels = []
+        # Reference datetimes (hdate + time) for which at least one point has data.
+        refs_with_data = set()
 
         def stringify(value):
             if isinstance(value, (np.datetime64, np.timedelta64)):
@@ -582,7 +638,7 @@ class TimeSeries(Encoder):
                 return str(value)
             return value
 
-        def emit(full_path, flat_result):
+        def emit(full_path, flat_result, tags):
             nonlocal forecast_result
             axis_names = [name for name, _ in full_path]
             axis_values = [values for _, values in full_path]
@@ -600,8 +656,6 @@ class TimeSeries(Encoder):
                     requested_points.append((lat, lon))
                 if level not in requested_levels:
                     requested_levels.append(level)
-                if value is None:
-                    continue
                 number = d.get("number", 0)
                 try:
                     number = int(number)
@@ -615,6 +669,13 @@ class TimeSeries(Encoder):
                     anoffsets["anoffset"] = self._single_anoffset(anoffsets, d["anoffset"])
                 # ce/ef/gf: step is counted from the analysis reference, anoffset before the run.
                 stamp = valid_datetime(hdate, step, time_off, anoffset_timedelta(d))
+                # A point without data is kept with null values; only a reference
+                # datetime with no data for any point is dropped (see below). The
+                # reference is the unshifted run (hdate + time): anoffset is a single
+                # constant per request, so it does not change the grouping.
+                slice_ref = reference_datetime(hdate, time_off)
+                if value is not None:
+                    refs_with_data.add(slice_ref)
 
                 # Stream determines the coverage grouping for class=ce:
                 #   * efcl (reforecast/reanalysis): collapse all hdates into a
@@ -629,59 +690,75 @@ class TimeSeries(Encoder):
                 is_ce = d.get("class") == "ce"
                 collapse = is_ce and stream == "efcl"
                 forecast = is_ce and stream == "efas"
-                if collapse:
-                    key = (lat, lon, level, number)
-                else:
+                if not collapse:
                     # Reference datetime of the run = date/hdate + time.
                     reference = reference_datetime(hdate, time_off)
-                    key = (lat, lon, level, number, reference)
-                if key not in coverages:
-                    meta = {}
-                    for name in axis_names:
-                        if name in exclude_meta:
-                            continue
-                        meta[name] = stringify(d[name])
-                    if "anoffset" in meta:
-                        meta["anoffset"] = anoffsets["anoffset"]
-                    meta["number"] = number
-                    meta["levelist"] = level
-                    # efas / other (e.g. enfh): Forecast date is the run
-                    # (date or hdate + time); efcl: none.
-                    set_forecast_date(meta, None if collapse else reference)
-                    coverages[key] = {
-                        "lat": lat,
-                        "lon": lon,
-                        "level": level,
-                        "number": number,
-                        "meta": meta,
-                        "params": {},
-                    }
-                    if forecast:
-                        forecast_result = True
-                        # Ordering key so coverages come out date -> time -> point
-                        # (reference = date + time). Insertion/tree order is
-                        # otherwise time-major for multi-date forecast requests.
-                        coverages[key]["sort_key"] = (reference, lat, lon, level, number)
-                    coverage_order.append(key)
 
-                if para not in param_order:
-                    param_order.append(para)
-                params = coverages[key]["params"]
-                params.setdefault(para, []).append((stamp, float(value)))
+                # One coverage per requested point: a grid point carrying several
+                # (index, label) tags is emitted once per tag.
+                for tag_index, label in expand_tags(tags):
+                    if collapse:
+                        key = (lat, lon, level, number, tag_index)
+                    else:
+                        key = (lat, lon, level, number, reference, tag_index)
+                    if key not in coverages:
+                        meta = {}
+                        for name in axis_names:
+                            if name in exclude_meta:
+                                continue
+                            meta[name] = stringify(d[name])
+                        if "anoffset" in meta:
+                            meta["anoffset"] = anoffsets["anoffset"]
+                        meta["number"] = number
+                        meta["levelist"] = level
+                        # Preserve the full run reference, except for EFCL collapse.
+                        set_forecast_date(meta, None if collapse else reference)
+                        add_label(meta, label)
+                        coverages[key] = {
+                            "lat": lat,
+                            "lon": lon,
+                            "level": level,
+                            "number": number,
+                            "meta": meta,
+                            "params": {},
+                            "tag_index": tag_index,
+                        }
+                        if forecast:
+                            forecast_result = True
+                            # Ordering key so coverages come out date -> time -> point
+                            # (reference = date + time). Insertion/tree order is
+                            # otherwise time-major for multi-date forecast requests.
+                            coverages[key]["sort_key"] = (
+                                reference,
+                                tag_sort_key(tag_index),
+                                lat,
+                                lon,
+                                level,
+                                number,
+                            )
+                        coverage_order.append(key)
+
+                    if para not in param_order:
+                        param_order.append(para)
+                    params = coverages[key]["params"]
+                    params.setdefault(para, []).append((stamp, None if value is None else float(value), slice_ref))
 
         def recurse(node, path):
             children = node.children
             if len(children) == 0:
                 # Leaf longitude node: ``path`` already carries latitude/longitude.
-                emit(path, node.result)
+                for lon, result, tags in legacy_point_results(node):
+                    point_path = [(name, (lon,) if name == "longitude" else values) for name, values in path]
+                    emit(point_path, result, tags)
                 return
             for child in children:
                 if is_bulk_node(child):
                     # Bulk lat/lon leaf: expand to one single-point leaf per coordinate.
-                    for lat, lon, point_result in bulk_point_results(child):
+                    for (lat, lon, point_result), tags in zip(bulk_point_results(child), bulk_point_tags(child)):
                         emit(
                             path + [("latitude", (lat,)), ("longitude", (lon,))],
                             point_result,
+                            tags,
                         )
                     continue
                 if is_merged_node(child):
@@ -691,11 +768,20 @@ class TimeSeries(Encoder):
                         ("latitude", (lat,)),
                         ("longitude", (lon,)),
                     ]
-                    emit(merged_path, child.result)
+                    emit(merged_path, child.result, node_tags(child))
                     continue
                 recurse(child, path + [(child.axis.name, tuple(child.values))])
 
         recurse(result, [])
+
+        # Drop the reference datetimes for which no point has any data.
+        for key in list(coverages):
+            params = coverages[key]["params"]
+            for para in params:
+                params[para] = [entry for entry in params[para] if entry[2] in refs_with_data]
+            if not any(params.values()):
+                del coverages[key]
+        coverage_order = [key for key in coverage_order if key in coverages]
 
         if not coverages:
             raise ValueError("No data was returned.")
@@ -706,6 +792,9 @@ class TimeSeries(Encoder):
         # Forecast (efas) coverages: emit in date -> time -> point order.
         if forecast_result:
             coverage_order.sort(key=lambda k: coverages[k]["sort_key"])
+        elif any(coverages[k]["tag_index"] is not None for k in coverage_order):
+            # Tagged points: emit in request order (stable, so tree order is kept per point).
+            coverage_order.sort(key=lambda k: tag_sort_key(coverages[k]["tag_index"]))
 
         def series_of(cov):
             """Return ``(t_values, val_dict)`` for one accumulated coverage."""
@@ -736,7 +825,14 @@ class TimeSeries(Encoder):
                 # efas coverages are emitted ascending by (lat, lon[, level]).
                 requested.sort()
             point_order = requested
-        use_multi = self.force_multi or len(point_order) > 1
+        tags_by_point = {point: set() for point in point_order}
+        for cov in coverages.values():
+            if cov["tag_index"] is not None or cov["meta"].get("label") is not None:
+                tags_by_point[(cov["lat"], cov["lon"])].add((cov["tag_index"], cov["meta"].get("label")))
+        use_multi = self._configure_points(
+            {"tags": [sorted(tags_by_point[p], key=lambda t: tag_sort_key(t[0])) for p in point_order]},
+            len(point_order),
+        )
         self.covjson["domainType"] = "MultiPointSeries" if use_multi else "PointSeries"
 
         if use_multi:
@@ -759,7 +855,7 @@ class TimeSeries(Encoder):
             groups = {}
             group_order = []
             for key in coverage_order:
-                gkey = key[3:]
+                gkey = key[3:-1]  # Request identity is carried by the mapping, not coverage grouping.
                 if gkey not in groups:
                     groups[gkey] = {}
                     group_order.append(gkey)
@@ -884,7 +980,7 @@ class TimeSeries(Encoder):
         logging.debug("The fields retrieved were: %s", fields)
         logging.debug("The range_dict created was: %s", range_dict)
 
-        use_multi = self.force_multi or points > 1
+        use_multi = self._configure_points(coords[first_date], points)
         self.covjson["domainType"] = "MultiPointSeries" if use_multi else "PointSeries"
 
         if use_multi:
@@ -928,7 +1024,7 @@ class TimeSeries(Encoder):
             logging.debug("Coverage creation takes: %s", end - start)
             return self.covjson
 
-        for i in range(points):
+        for i, label in expand_points_by_tags(coords[first_date].get("tags"), points):
             for j, level in enumerate(fields["levels"]):
                 for num in fields["number"]:
                     val_dict = {}
@@ -949,6 +1045,7 @@ class TimeSeries(Encoder):
                     mm = mars_metadata.copy()
                     mm["number"] = num
                     mm["levelist"] = level
+                    add_label(mm, label)
                     # Use all date keys as the time series for this coverage.
                     coord_entry = coordinates[first_date][i].copy()
                     coord_entry["levelist"] = [level]
@@ -1043,7 +1140,7 @@ class TimeSeries(Encoder):
         start = time.time()
         logging.debug("Coverage creation: %s", start)  # noqa: E501
 
-        use_multi = self.force_multi or points > 1
+        use_multi = self._configure_points(coords[fields["dates"][0]], points)
         self.covjson["domainType"] = "MultiPointSeries" if use_multi else "PointSeries"
 
         if use_multi:
@@ -1095,7 +1192,7 @@ class TimeSeries(Encoder):
             logging.debug("Coverage creation: %s", delta)  # noqa: E501
             return self.covjson
 
-        for i, point in enumerate(range(points)):
+        for i, label in expand_points_by_tags(coords[fields["dates"][0]].get("tags"), points):
             for j, level in enumerate(fields["levels"]):
                 for num in fields["number"]:
                     val_dict = {}
@@ -1110,6 +1207,7 @@ class TimeSeries(Encoder):
                     mm = mars_metadata.copy()
                     mm["number"] = num
                     self._set_step_forecast_date(mm, fields["dates"])
+                    add_label(mm, label)
                     self.add_coverage(
                         mm,
                         coordinates[fields["dates"][0]][(i * len(fields["levels"]) + j)],

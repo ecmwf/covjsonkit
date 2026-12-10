@@ -1,6 +1,6 @@
 import xarray as xr
 
-from .decoder import Decoder
+from .decoder import Decoder, nulls_as_nan
 
 
 class Shapefile(Decoder):
@@ -93,6 +93,7 @@ class Shapefile(Decoder):
         geojson = {"type": "FeatureCollection", "features": features}
         return geojson
 
+    @nulls_as_nan
     def to_xarray(self):
         """Convert a MultiPoint CoverageCollection to an xarray Dataset.
 

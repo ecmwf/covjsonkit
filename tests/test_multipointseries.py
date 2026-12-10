@@ -856,21 +856,9 @@ class TestStepForecastDate:
         assert len(cj["coverages"][0]["domain"]["axes"]["t"]["values"]) == 4
 
 
-_NULL_LEAF_XFAIL = pytest.mark.xfail(
-    strict=True,
-    reason="null spatial leaf dropped by walker; fixed on feature/add_identifiers",
-)
-
-
 class TestWhollyNullSpatialLeaf:
-    """A spatial point that is null everywhere is dropped by the tree walkers.
+    """The labels walker keeps null spatial leaves, including without tags."""
 
-    Pre-existing on 62ed28b (identical failure there, also for PointSeries); the
-    walker rewrite arrives with feature/add_identifiers. These strict xfails turn into
-    failures when that lands, prompting removal of the marker.
-    """
-
-    @_NULL_LEAF_XFAIL
     def test_forecast_null_point_kept_as_nulls(self):
         tree = chain(
             TensorIndexTree(),
@@ -891,7 +879,6 @@ class TestWhollyNullSpatialLeaf:
         assert cj["coverages"][0]["domain"]["axes"]["composite"]["values"] == [[11.0, 48.0], [12.0, 50.0]]
         assert cj["coverages"][0]["ranges"]["2t"]["values"] == [1.0, None, 2.0, None]
 
-    @_NULL_LEAF_XFAIL
     def test_step_null_point_kept_as_nulls(self):
         tree = chain(
             TensorIndexTree(),
@@ -912,7 +899,6 @@ class TestWhollyNullSpatialLeaf:
         cj = Covjsonkit().encode("CoverageCollection", "MultiPointSeries").from_polytope_step(tree)
         assert cj["coverages"][0]["ranges"]["2t"]["values"] == [1.0, None, 2.0, None]
 
-    @_NULL_LEAF_XFAIL
     def test_month_null_point_kept_as_nulls(self):
         tree = chain(
             TensorIndexTree(),
