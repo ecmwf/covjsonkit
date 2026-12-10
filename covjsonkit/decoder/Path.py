@@ -9,6 +9,8 @@ class Path(Decoder):
         super().__init__(covjson)
         self.domains = self.get_domains()
         self.ranges = self.get_ranges()
+        if not self.coverages:
+            return
         # Backwards-compatible composite ordering for the Trajectory ``composite``
         # tuple. Both the spec-compliant output and the legacy output label the
         # spatial components ``x``/``y``, but with SWAPPED meaning:
@@ -114,9 +116,9 @@ class Path(Decoder):
 
         return geojson
 
-    def to_xarray(self, time_dims="auto", legacy=False):
-        """Trajectories retain their historical layout; time_dims is ignored."""
-        return self._to_xarray_legacy()
+    def to_xarray(self, time_dims="auto", legacy=None):
+        """Trajectories retain their historical layout; time_dims and legacy are ignored."""
+        return super().to_xarray(time_dims=time_dims, legacy=True)
 
     def to_field_dicts(self):
         raise NotImplementedError("to_field_dicts is not supported for trajectories (Path); use to_xarray()")
