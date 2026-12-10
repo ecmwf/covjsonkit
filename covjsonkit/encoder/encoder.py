@@ -34,12 +34,14 @@ except ImportError:  # older polytope without bulk nodes
 def is_bulk_node(node) -> bool:
     """True if ``node`` is a polytope ``BulkMergedTensorIndexNode`` (an array-backed lat/lon leaf).
 
-    Falls back to duck-typing (``.coordinates`` and ``.point_count`` present) if the
-    polytope import was unavailable.
+    Falls back to duck-typing (``.coordinates`` plus ``.point_count`` or a per-point tag table)
+    if the polytope import was unavailable.
     """
     if BulkMergedTensorIndexNode is not None:
         return isinstance(node, BulkMergedTensorIndexNode)
-    return hasattr(node, "coordinates") and hasattr(node, "point_count")
+    return hasattr(node, "coordinates") and any(
+        hasattr(node, name) for name in ("point_count", "point_tags", "tags_of_point")
+    )
 
 
 def is_merged_node(node) -> bool:
@@ -76,12 +78,27 @@ def node_tags(node) -> list:
     return sorted(parsed, key=lambda t: (t[0] is None, t[0] if t[0] is not None else 0, str(t[1])))
 
 
+def bulk_point_count(node) -> int:
+    """Number of points of a bulk node (``point_count`` where polytope provides it, else ``len(coordinates)``)."""
+    count = getattr(node, "point_count", None)
+    return len(node.coordinates) if count is None else count
+
+
 def bulk_point_tags(node) -> list:
-    """Read per-point bulk tags, never the union of tags on the bulk node."""
-    return [
-        sorted((parse_tag(t) for t in node.tags_of_point(i)), key=lambda t: tag_sort_key(t[0]))
-        for i in range(node.point_count)
-    ]
+    """Read per-point bulk tags, never the union of tags on the bulk node.
+
+    polytope exposes the per-point table either as ``tags_of_point(i)`` (newer polytope) or as
+    a ``point_tags`` list with one set of tags per point (polytope 2.1.21). A node with neither
+    carries no per-point tags, so its points are untagged.
+    """
+    n_points = bulk_point_count(node)
+    if hasattr(node, "tags_of_point"):
+        raw = [node.tags_of_point(i) for i in range(n_points)]
+    elif getattr(node, "point_tags", None) is not None:
+        raw = list(node.point_tags)
+    else:
+        raw = [()] * n_points
+    return [sorted((parse_tag(t) for t in tags), key=lambda t: tag_sort_key(t[0])) for tags in raw]
 
 
 def legacy_point_results(node):
@@ -153,36 +170,6 @@ def add_label(metadata, label):
     return metadata
 
 
-def group_points_by_tags(tags_per_point, n_points) -> list:
-    """Group composite points by tag index: ``[(index, label, [point indices]), ...]`` in request order.
-
-    Used by the MultiPoint encoders, where each tag is a requested area (e.g. a polygon). A point
-    carrying several tags (inside several requested areas) belongs to each group. Without tags all
-    points form a single group ``(None, None, all points)``, so the output is unchanged; points left
-    untagged while others are tagged are returned as a final group without a label.
-    """
-    check_tag_count(tags_per_point, n_points)
-    if not tags_per_point:
-        return [(None, None, list(range(n_points)))]
-
-    groups = {}
-    untagged = []
-    for i, tags in enumerate(tags_per_point):
-        indexed = [(index, label) for index, label in tags if index is not None]
-        if not indexed:
-            untagged.append(i)
-        for index, label in indexed:
-            groups.setdefault(index, (label, []))[1].append(i)
-    if not groups:
-        return [(None, None, list(range(n_points)))]
-    if untagged:
-        logging.warning("%s of %s points carry no tag and are returned without a label", len(untagged), n_points)
-    result = [(index, label, points) for index, (label, points) in sorted(groups.items())]
-    if untagged:
-        result.append((None, None, untagged))
-    return result
-
-
 def range_shape(values, axis_name):
     """Return ``(shape, axisNames)`` for a one-dimensional NdArray range.
 
@@ -201,14 +188,14 @@ def bulk_flat_result(node) -> list:
     axes, each block holding the values of all the points.
     """
     if len(node.result) == 0:
-        return [None] * node.point_count
+        return [None] * bulk_point_count(node)
     return np.concatenate([np.asarray(values, dtype=object).reshape(-1) for values in node.result]).tolist()
 
 
 def bulk_point_results(node):
     """Yield ``(lat, lon, result)`` per point of a bulk node, as if it were a single-point leaf."""
     if len(node.result) == 0:
-        values = np.full((1, node.point_count), None, dtype=object)
+        values = np.full((1, bulk_point_count(node)), None, dtype=object)
     else:
         values = np.stack([np.asarray(r, dtype=object).reshape(-1) for r in node.result])
     for i, (lat, lon) in enumerate(node.coordinates.tolist()):
@@ -1325,56 +1312,8 @@ class Encoder(ABC):
             for lon, result, tags in legacy_point_results(tree):
                 emit_leaf_month(fields["lat"], [lon], result, tags)
 
-    def add_coverages_by_tag(self, mars_metadata, coords, values, tags, n_levels=1, include_z=False):
-        """Add one MultiPoint coverage per tag index, holding only that tag's points.
-
-        ``coords["composite"]`` and every list in ``values`` are ordered level-major over the spatial
-        points (``n_levels`` blocks of ``len(tags)`` points), as built by the MultiPoint encoders.
-        With no tags at all (``None`` or empty) a single unlabelled coverage is added unchanged. Otherwise
-        ``tags`` must have one entry per spatial point, i.e. ``len(composite) / n_levels`` entries, and
-        every values list must have the same length as the composite; any mismatch raises ``ValueError``,
-        also when every entry is untagged.
-        Call :meth:`sort_coverages_by_tag` before returning so the coverages come out in request order.
-        """
-        if not hasattr(self, "_coverage_tag_keys"):
-            self._coverage_tag_keys = []
-        if not tags:
-            self.add_coverage(mars_metadata, coords, values, include_z)
-            self._coverage_tag_keys.append(tag_sort_key(None))
-            return
-        n_points = len(tags)
-        n_composite = len(coords["composite"])
-        if n_composite != n_levels * n_points or any(len(vals) != n_composite for vals in values.values()):
-            raise ValueError(
-                f"Found {n_points} tag entries but {n_composite} composite points for "
-                f"{n_levels} level(s); labels must be 1:1 with points, so the tag count must equal "
-                "the point count"
-            )
-        groups = group_points_by_tags(tags, n_points)
-        if len(groups) == 1 and groups[0][0] is None:
-            self.add_coverage(mars_metadata, coords, values, include_z)
-            self._coverage_tag_keys.append(tag_sort_key(None))
-            return
-        for index, label, points in groups:
-            selection = [level * n_points + p for level in range(n_levels) for p in points]
-            group_coords = dict(coords)
-            group_coords.pop("tags", None)
-            group_coords["composite"] = [coords["composite"][k] for k in selection]
-            group_values = {para: [vals[k] for k in selection] for para, vals in values.items()}
-            self.add_coverage(add_label(dict(mars_metadata), label), group_coords, group_values, include_z)
-            self._coverage_tag_keys.append(tag_sort_key(index))
-
-    def sort_coverages_by_tag(self):
-        """Order coverages added by :meth:`add_coverages_by_tag` by request index (stable)."""
-        keys = getattr(self, "_coverage_tag_keys", [])
-        coverages = self.covjson["coverages"]
-        if len(keys) == len(coverages) and any(key != tag_sort_key(None) for key in keys):
-            order = sorted(range(len(coverages)), key=lambda i: keys[i])
-            self.covjson["coverages"] = [coverages[i] for i in order]
-            self._coverage_tag_keys = [keys[i] for i in order]
-
     @abstractmethod
-    def add_coverage(self, mars_metadata, coords, values, include_z=False):
+    def add_coverage(self, mars_metadata, coords, values):
         pass
 
     @abstractmethod
@@ -1605,7 +1544,7 @@ class Encoder(ABC):
         include_z = self._tree_has_axis(result, "levelist")
         self._set_references(include_z)
 
-        coverages, param_order = self._reforecast_coverages(result, by_step=True, by_tag=True)
+        coverages, param_order = self._reforecast_coverages(result, by_step=True)
         for para in param_order:
             self.add_parameter(para)
 
