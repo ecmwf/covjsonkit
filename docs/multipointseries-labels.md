@@ -1,7 +1,8 @@
 # Labels and requested points in MultiPointSeries
 
-This implements CHANGES_GUIDE sections 3–4 in the non-streaming encoders.
-The labels branch is stacked on covjsonkit #132 and supersedes #121.
+This implements CHANGES_GUIDE sections 3–4 in the non-streaming encoders (covjsonkit
+#154, merged to develop; it supersedes #121 and is stacked on #132). The streaming
+encoder writes the same mapping in the spec layout.
 
 ## Coverage-level mapping
 
@@ -13,8 +14,8 @@ For tagged point requests, each coverage has these extension members beside
 `mars:metadata`, `domain` and `ranges`:
 
 ```json
-"mars:pointCompositeIndices": [1, 0, 0],
-"mars:pointLabels": ["Reading", "Bonn-South", "Bonn-North"]
+{"mars:pointCompositeIndices": [1, 0, 0],
+ "mars:pointLabels": ["Reading", "Bonn-South", "Bonn-North"]}
 ```
 
 Entries are in request order. Each index is zero-based into
@@ -27,8 +28,8 @@ the composite indices of **all** levels of that requested point, in composite
 level order. For two levels, the example becomes:
 
 ```json
-"mars:pointCompositeIndices": [[2, 3], [0, 1], [0, 1]],
-"mars:pointLabels": ["Reading", "Bonn-South", "Bonn-North"]
+{"mars:pointCompositeIndices": [[2, 3], [0, 1], [0, 1]],
+ "mars:pointLabels": ["Reading", "Bonn-South", "Bonn-North"]}
 ```
 
 The mapping is present even when tags carry `(index, None)` (unlabelled
@@ -40,9 +41,10 @@ follow the tagged requests, as in #121; absent labels in a mixed label array are
 Single-request PointSeries, position and vertical profile outputs use
 `mars:metadata.label` only when supplied.
 
-Labels apply to point features only (timeseries, position, vertical profile).
-Area features (polygon, bounding box, circle, frame, shapefile) and trajectories
-ignore any tags and produce the same output as without labels.
+Labels apply to point features only (timeseries, position, vertical profile);
+polytope-mars rejects a `labels` key on every other feature. Area features (polygon,
+bounding box, circle, frame, shapefile) and trajectories ignore any tags in covjsonkit
+and produce the same output as without labels.
 
 Compatibility note for area features: the tree walkers they share with the point
 encoders now keep cells that have no data, with `null` values (so coordinates and
