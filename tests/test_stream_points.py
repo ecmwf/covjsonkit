@@ -185,3 +185,76 @@ def test_default_or_null_point_limit_keeps_estimates_without_refusal(config):
     assert estimate > 32 * 1024 * 1024
     assert encoder.point_buffer_estimated_bytes_max == estimate
     encoder.close()
+
+
+def test_point_present_at_a_later_instant_only_keeps_identity_label_and_order():
+    # (50, 10) is "north" and absent from the first instant: it must still lead the request order.
+    blocks = group(0, coords=((40, 20),), values=[1], tags=(1,)) + group(1, values=[2, 3], tags=(0, 1))
+    doc, _ = encode(header("PointSeries"), blocks)
+    covs = doc["coverages"]
+    assert [c["mars:metadata"].get("label") for c in covs] == ["north", None, 7]
+    assert [(c["domain"]["axes"]["y"]["values"], c["domain"]["axes"]["x"]["values"]) for c in covs] == [
+        ([50.0], [10.0]),
+        ([40.0], [20.0]),
+        ([50.0], [10.0]),
+    ]
+    assert [c["ranges"]["p"]["values"] for c in covs] == [[None, 2.0], [1.0, 3.0], [None, 2.0]]
+    assert all(c["domain"]["axes"]["t"]["values"] == ["2024-01-01T00:00:00Z", "2024-01-01T01:00:00Z"] for c in covs)
+
+
+@pytest.mark.parametrize("domain", ["PointSeries", "VerticalProfile", "MultiPointSeries"])
+def test_group_without_any_field_has_no_coverage(domain):
+    absent = group(0)
+    absent[0].group.params = ()
+    del absent[1]  # no values block: the field does not exist
+    present = group(1, values=[5, 6])
+    present[0].group.mars_metadata = {"class": "od", "number": 2}  # a different series
+    doc, _ = encode(header(domain), absent + present)
+    assert doc["coverages"]
+    assert all(c["ranges"] for c in doc["coverages"])
+    assert {c["mars:metadata"]["number"] for c in doc["coverages"]} == {2}
+    assert list(doc["parameters"]) == ["p"]
+
+
+def test_field_of_nulls_is_kept():
+    blocks = group(0, values=[np.nan, np.nan])
+    doc, _ = encode(header("PointSeries"), blocks)
+    assert [c["ranges"]["p"]["values"] for c in doc["coverages"]] == [[None]] * 3
+
+
+def two_parameters(head):
+    head.parameters += (NS(id="2", shortname="q", description="", unit="K", name="Q"),)
+    return head
+
+
+def with_second_parameter(blocks):
+    """Each values block followed by a second parameter's, at ten times the values."""
+    result = []
+    for block in blocks:
+        result.append(block)
+        if hasattr(block, "values"):
+            result.append(NS(group=block.group, param="2", level=block.level, values=block.values * 10))
+    for block in result:
+        if hasattr(block, "lat"):
+            block.group.params = ("1", "2")
+    return result
+
+
+@pytest.mark.parametrize("levels", [(), (500, 850)])
+def test_multipoint_series_keeps_every_parameter(levels):
+    blocks = with_second_parameter(group(0, levels=levels, values=[1, 2]) + group(1, levels=levels, values=[3, 4]))
+    doc, _ = encode(two_parameters(header(levels=levels)), blocks)
+    cov = doc["coverages"][0]
+    assert list(cov["ranges"]) == ["p", "q"] and list(doc["parameters"]) == ["p", "q"]
+    assert cov["ranges"]["q"]["values"] == [v * 10 if v is not None else None for v in cov["ranges"]["p"]["values"]]
+    assert cov["ranges"]["q"]["shape"] == cov["ranges"]["p"]["shape"]
+
+
+@pytest.mark.parametrize("domain", ["PointSeries", "VerticalProfile"])
+def test_point_coverages_keep_every_parameter(domain):
+    blocks = with_second_parameter(group(0, values=[1, 2]) + group(1, values=[3, 4]))
+    doc, _ = encode(two_parameters(header(domain)), blocks)
+    assert list(doc["parameters"]) == ["p", "q"]
+    assert doc["coverages"] and all(list(c["ranges"]) == ["p", "q"] for c in doc["coverages"])
+    for c in doc["coverages"]:
+        assert c["ranges"]["q"]["values"] == [v * 10 if v is not None else None for v in c["ranges"]["p"]["values"]]

@@ -39,42 +39,71 @@ def metadata(base, label):
     return result
 
 
+def present_params(series):
+    """Ids of the parameters some group of the series holds a values array for."""
+    return {key[0] for group in series for key in group["values"]}
+
+
+def series_identities(series, header):
+    """Series-wide point inventory: ``(cells, tags, lookups)``.
+
+    ``cells`` are the ``(lat, lon)`` of every cell seen in any group of the series, in order of first
+    appearance; ``tags`` their tags merged over the groups (a requested point present at some instants
+    only keeps its identity); ``lookups`` map each group's cells to their index in that group's arrays.
+    """
+    cells, tags, lookups = {}, [], []
+    for group in series:
+        lookup = {}
+        coords = zip(group["lat"].tolist(), group["lon"].tolist())
+        for index, (cell, point) in enumerate(zip(coords, point_tags(group, header))):
+            lookup.setdefault(cell, index)
+            if cell not in cells:
+                cells[cell] = len(cells)
+                tags.append(set())
+            tags[cells[cell]].update(point)
+        lookups.append(lookup)
+    return list(cells), tags, lookups
+
+
 def points_coverages(groups, header, shortnames):
     from .stream import _py_values, _range, _series
 
     series_list = _series(groups)
-    lookups = {
-        id(group): {cell: i for i, cell in reversed(list(enumerate(zip(group["lat"], group["lon"]))))}
-        for group in groups
-    }
+    vertical = header.domain_type == "VerticalProfile"
+    # Position and vertical profile are request-major. EFAS TimeSeries is run-major.
+    order = (header.extra or {}).get("pointseries_order", "point_major")
+    if vertical:
+        series_list = [[group] for group in groups]
 
-    # Every series retains its own coordinates and tags: a missing cell does not
-    # borrow another run's selected coordinate, label or source index.
-    def coverage(series, i, label, level):
+    # One identity inventory per series. A cell missing at the first instant is still a point of the
+    # series, and a missing cell does not borrow another run's selected coordinate, label or index.
+    # A series that holds no values for any parameter has no coverage at all.
+    inventories, indexed = [], []
+    for series in series_list:
+        cells, tags, lookups = series_identities(series, header)
+        present = present_params(series)
+        inventories.append((cells, lookups, [param for param in header.parameters if param.id in present]))
+        indexed.append(entries(tags) if present else [])
+
+    def coverage(series, inventory, i, label, level):
+        cells, lookups, params = inventory
         first = series[0]
-        axes = {"x": {"values": [first["lon"][i].item()]}, "y": {"values": [first["lat"][i].item()]}}
-        vertical = header.domain_type == "VerticalProfile"
+        lat, lon = cells[i]
+        axes = {"x": {"values": [lon]}, "y": {"values": [lat]}}
         levels = first["levels"] or (None,)
         if header.include_z:
             axes["z"] = {"values": list(levels) if vertical else [level]}
         axes["t"] = {"values": list(first["t"]) if vertical else [t for group in series for t in group["t"]]}
         ranges = {}
-        for param in header.parameters:
-            if not any(param.id in group["values_params"] for group in series):
-                continue
-            if vertical:
-                vals = []
-                for lev in levels:
-                    array = first["values"].get((param.id, lev))
-                    vals.append(array[i].item() if array is not None else None)
-            else:
-                vals = []
-                for group in series:
-                    # Coordinate identity can vary at a missing time: match by cell,
-                    # not by the position of its array in a different instant.
-                    source = lookups[id(group)].get((first["lat"][i], first["lon"][i]))
-                    values = group["values"].get((param.id, level))
-                    vals.append(values[source].item() if values is not None and source is not None else None)
+        for param in params:
+            vals = []
+            # Coordinate identity can vary at a missing time: match by cell, not by the position of
+            # its array in a different instant.
+            for group, lookup in zip(series, lookups):
+                source = lookup.get(cells[i])
+                for lev in levels if vertical else (level,):
+                    array = group["values"].get((param.id, lev))
+                    vals.append(array[source].item() if array is not None and source is not None else None)
             rng = _range("z" if vertical else "t", _py_values(vals))
             if len(vals) == 1:
                 rng["shape"], rng["axisNames"] = [], []
@@ -89,27 +118,21 @@ def points_coverages(groups, header, shortnames):
             "ranges": ranges,
         }
 
-    # Position and vertical profile are request-major. EFAS TimeSeries is run-major.
-    order = (header.extra or {}).get("pointseries_order", "point_major")
-    if header.domain_type == "VerticalProfile":
-        series_list = [[group] for group in groups]
-    indexed = [entries(point_tags(series[0], header)) for series in series_list]
-
-    def one(series, entry):
+    def one(series, inventory, entry):
         i, label = entry
-        levels = (None,) if header.domain_type == "VerticalProfile" else series[0]["levels"] or (None,)
+        levels = (None,) if vertical else series[0]["levels"] or (None,)
         for level in levels:
-            yield coverage(series, i, label, level)
+            yield coverage(series, inventory, i, label, level)
 
     if order == "series_major":
-        for series, points in zip(series_list, indexed):
+        for series, inventory, points in zip(series_list, inventories, indexed):
             for entry in points:
-                yield from one(series, entry)
+                yield from one(series, inventory, entry)
     else:
         for index in range(max((len(points) for points in indexed), default=0)):
-            for series, points in zip(series_list, indexed):
+            for series, inventory, points in zip(series_list, inventories, indexed):
                 if index < len(points):
-                    yield from one(series, points[index])
+                    yield from one(series, inventory, points[index])
 
 
 def multipoint_coverages(groups, header, shortnames, reserve_output=None):
@@ -129,6 +152,10 @@ def multipoint_coverages(groups, header, shortnames, reserve_output=None):
             series_list.append([group])
     for series in series_list:
         first = series[0]
+        present = present_params(series)
+        if not present:
+            # No group of the series holds any value: no coverage, as the non-streaming encoders drop it.
+            continue
         # A canonical per-series cell dictionary. Merge tags across instants so a
         # requested point with entirely missing values still keeps its mapping.
         tagged = {}
@@ -168,15 +195,15 @@ def multipoint_coverages(groups, header, shortnames, reserve_output=None):
                 permutations[id(lookup)] = (indices, indices >= 0)
         ranges = {}
         for param in header.parameters:
-            if not any(param.id in group["values_params"] for group in series):
+            if param.id not in present:
                 continue
             values = np.full((len(series), len(cells), len(levels)), np.nan)
             for ti, (group, lookup) in enumerate(zip(series, source)):
-                indices, present = permutations[id(lookup)]
+                indices, in_group = permutations[id(lookup)]
                 for li, level in enumerate(levels):
                     array = group["values"].get((param.id, level))
                     if array is not None:
-                        values[ti, present, li] = array[indices[present]]
+                        values[ti, in_group, li] = array[indices[in_group]]
             ranges[shortnames[param.id]] = {
                 "type": "NdArray",
                 "dataType": "float",

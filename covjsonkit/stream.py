@@ -38,15 +38,9 @@ conservative retained-array/output model. Unset or None means no limit, as in le
 an RSS or producer whole-tree extraction limit; the high-water estimate is collected in either case.
 ``point_buffer_estimated_bytes_max`` reports its high-water estimate; ``close()`` releases arrays.
 
-Spec area MPS is selected only by ``header.extra["series_kind"] == "area"``, not by
-the shared domain type. ``stream_area`` writes level-major composites and partitions
-compact polygon tags in run/member/polygon order. It spills one run/member union
-through a globally capped value buffer (``spill_memory_limit``, default zero/disk-only),
-never a point buffer or request-wide polygon spool. Producers supply ``coverage_key``,
-``series_times`` and ``time_index`` separately from point ``series_key``. Area groups
-currently carry one whole horizontal coordinates block, validated against ``n_points``.
-Use ``end_iter()`` to finalize large areas in fragments, and own ``close()`` in a
-``finally`` block: it releases both area files and buffered point arrays.
+Area features (bounding box, circle, frame, polygon) stream as ``MultiPoint`` in the spec layout, one
+coverage per group, without labels. Use ``end_iter()`` to finalize, and own ``close()`` in a
+``finally`` block: it releases buffered point arrays.
 
 Protocol: ``begin(header)`` must be called first, then the blocks, then ``end_iter()`` (or the
 joining convenience ``end()``); without finalization the document is not valid JSON. Errors:
@@ -472,11 +466,6 @@ class CovjsonStreamEncoder:
         self._buffered: list = []
         self._current: _OpenCoverage | None = None
 
-        from .stream_area import spill_limit
-
-        self.spill_memory_limit = spill_limit(self.config.get("spill_memory_limit", 0))
-        self._area_writer = None
-
     @property
     def header(self):
         if self._header is None:
@@ -518,12 +507,6 @@ class CovjsonStreamEncoder:
         self._with_t = header.domain_type == "MultiPoint"
         self._buffered = []
         self._current = None
-        self._area_writer = None
-        if self.layout == "spec" and getattr(header, "extra", {}).get("series_kind") == "area":
-            from .stream_area import AreaSeriesWriter
-
-            self._area_writer = AreaSeriesWriter(self)
-            self._streaming = True
         domain = "MultiPoint" if header.domain_type in ("shapefile",) else header.domain_type
         return b'{"type": "CoverageCollection", "domainType": ' + _dumps(domain) + b', "coverages": ['
 
@@ -539,8 +522,6 @@ class CovjsonStreamEncoder:
         fragments of a block must be consumed completely, in order, before the next block is
         encoded: the encoder's state (separators, open ranges) advances as they are produced.
         """
-        if self._area_writer is not None:
-            return self._area_writer.encode_iter(block)
         if hasattr(block, "lat"):
             return self._coords(block)
         if hasattr(block, "values") and hasattr(block, "param"):
@@ -555,8 +536,6 @@ class CovjsonStreamEncoder:
         ``parameters``.  Raises ``RuntimeError`` if ``begin()`` was not called and ``ValueError`` for an
         unsupported domain type once a completed group was buffered.
         """
-        if self._area_writer is not None:
-            return b"".join(self.end_iter())
         out = []
         if not self._streaming:
             covs = self._buffered_coverages()
@@ -573,43 +552,17 @@ class CovjsonStreamEncoder:
         return b"".join(out)
 
     def end_iter(self):
-        """Fragmented finalization; required for budgeted area series."""
+        """Finalization as an iterator (the closing bytes of :meth:`end`), releasing the buffers after."""
         try:
-            if self._area_writer is not None:
-                yield from self._area_writer.finish()
-                parameters = {p.shortname: _parameter(p) for p in self.header.parameters if p.id in self._present}
-                referencing = spec_referencing(self.header.domain_type, self._include_z)
-                yield b'], "referencing": ' + _dumps(referencing) + b', "parameters": ' + _dumps(parameters) + b"}"
-            else:
-                yield self.end()
+            yield self.end()
         finally:
             self.close()
 
     def close(self):
         """Release temporary storage, including after an abandoned stream."""
-        if self._area_writer is not None:
-            self._area_writer.close()
         self._buffered = []
         self._current = None
         self.point_buffer_estimated_bytes = 0
-
-    @property
-    def spill_bytes(self):
-        return self._area_writer.spill_bytes if self._area_writer is not None else 0
-
-    @property
-    def spill_bytes_max(self):
-        return self._area_writer.spill_bytes_max if self._area_writer is not None else 0
-
-    def memory_reservation(self):
-        """Fixed and per-horizontal-point live bytes, in addition to fragments.
-
-        No composite cache. Covers the RAM spill cap, retained coordinates/tag
-        ids, polygon mask, validation temporaries and disk serialization copies.
-        """
-        if self._area_writer is None:
-            return 0, 0
-        return self.spill_memory_limit, 48
 
     # -- MultiPoint: stream -------------------------------------------------------------------------------
 

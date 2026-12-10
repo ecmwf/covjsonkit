@@ -122,7 +122,7 @@ finally:
 * `begin(header)` returns the opening bytes and must be called first.
 * `encode_iter(block)` returns a generator of the block's fragments (`bytes`). The fragments of a block must be consumed **completely and in order** before the next block is passed to the encoder, because the encoder's state advances as they are produced. `encode(block)` is the buffered equivalent (`b"".join(encode_iter(block))`) and returns one `bytes` per block.
 * Finalization with `end_iter()` (or the joining convenience `end()`) is **mandatory**: without it the output is not valid JSON. For buffered domains it also writes all coverages.
-* `end_iter()` is the fragmented equivalent of `end()` and must be used for large area series. `end()` remains a joining convenience. `close()` is idempotent and releases temporary files without finishing the document; callers must use it in `finally` when consumption can stop early.
+* `end_iter()` is the iterator form of `end()`: it yields the closing bytes and then releases the buffers. `end()` remains a joining convenience. `close()` is idempotent and releases buffered arrays without finishing the document; callers must use it in `finally` when consumption can stop early.
 * The document is the concatenation of everything returned, in order. It is served as `content_type = "application/prs.coverage+json"`; `file_extension = "covjson"`. Both are attributes of the encoder.
 * Missing values (NaN) are written as `null`.
 
@@ -141,46 +141,19 @@ The chosen value (the config value if truthy, else the argument) is converted wi
 
 The limit is met by slicing the arrays of a block, and a fragment always holds at least one point, so a single point can exceed a limit smaller than its text.
 
-#### Spec area MultiPointSeries
+#### Area features
 
-Select `layout="spec"`, `header.domain_type="MultiPointSeries"` and
-`header.extra["series_kind"]="area"`. Each physical group is still one instant:
-`group.coverage_key` identifies the run/member, `group.series_times` is its shared
-planned time axis and `group.time_index` locates the instant. Groups of a series
-must be consecutive; coordinates, tags and levels must stay identical. The writer
-validates coordinate/value lengths and rejects changes rather than misaligning values.
-
-One union run/member spill supplies all its polygons. `header.request_inventory`
-contains `(polygon index, optional label)`, `header.tag_sets` is an append-only
-table of sets of those pairs, and `block.tag_ids` maps each coordinate to a table
-entry. Uniform and overlapping membership are supported; overlaps are replayed for
-each polygon in request order. Coverage order is run, member, polygon, avoiding
-request-wide polygon-major storage. Composite order is level-major. Missing
-planned rows are null; wholly absent series/parameters are omitted.
-
-`config["spill_memory_limit"]` is a strict non-negative integer byte count, default
-**0 (disk-only)**. It caps all retained values together, not each parameter; on
-overflow the whole spill moves to a system temporary file. Disk reads/writes and
-JSON arrays are fragmented; no mmap or composite text cache can grow with steps.
-Provision disk for `8 × union points × levels × times × present parameters` for
-one active run/member. Disk errors propagate; success, errors and explicit
-`close()` release files. `spill_bytes` and `spill_bytes_max` expose disk writes.
-`memory_reservation()` returns fixed RAM and per-point live-storage allowances
-for a caller's extraction budget (in addition to twice `max_fragment_bytes`).
-Spill-row descriptors must also be budgeted, as polytope-mars does.
-
+Bounding box, circle, frame and polygon features stream as `MultiPoint` (one coverage per group, longitude-first x/y/(z) composite in the spec layout), without labels; this is the layout the non-streaming area encoders write.
 
 #### Spec point identity and optional buffer bound
 
-Spec point `MultiPointSeries` is distinct from area MPS. Producers use
-`feature_type="timeseries"`, canonical request inventory/tags, and `group.series_key`
-for raw run/member identity. PM marks these headers with `extra["series_kind"]="point"`;
-only the explicit `"area"` marker selects area spill/extraction semantics.
+Spec point `MultiPointSeries` producers use `feature_type="timeseries"`, canonical
+request inventory/tags, and `group.series_key` for raw run/member identity.
 
 Point MPS writes unique cells sorted latitude then longitude, **point-major** levels,
 `mars:pointCompositeIndices` in request order (including duplicates), and optional
 `mars:pointLabels`. PointSeries/position/VerticalProfile expand tags in request
-order with typed labels and null cells. Area MPS has no point mapping extension.
+order with typed labels and null cells.
 
 Point writers buffer their groups and assemble output in `end()`/`end_iter()`.
 `config["max_point_buffer_bytes"]` is optional: **None by default (unlimited)**,
@@ -188,8 +161,8 @@ or a strict positive integer enabling a conservative retained-array/output-model
 refusal bound. It does not cap the producer's prior whole-tree get or process RSS.
 Oversize configured buffers raise `ValueError` before output. The estimate is
 reported as `point_buffer_estimated_bytes_max` even without a cap. This setting
-does not affect legacy output, areas or Tensogram. `close()` releases both point
-buffers and area spill files; cancellable consumers must own it in `finally`.
+does not affect legacy output, area features or Tensogram. `close()` releases the point
+buffers; cancellable consumers must own it in `finally`.
 
 
 #### Domain types
@@ -197,8 +170,7 @@ buffers and area spill files; cancellable consumers must own it in `finally`.
 | `header.domain_type` | Written |
 | --- | --- |
 | `MultiPoint` | streamed as the blocks arrive |
-| spec `MultiPointSeries` with `extra["series_kind"] == "area"` | bounded RAM/disk spill per run/member, fragmented polygons on series completion and `end_iter()` |
-| spec point `MultiPointSeries` (no area marker) | buffered point-major assembly, mappings/labels, optional point-buffer refusal bound |
+| spec point `MultiPointSeries` | buffered point-major assembly, mappings/labels, optional point-buffer refusal bound |
 | `Trajectory` with `time_axis == "hdate"` | streamed as the blocks arrive |
 | `PointSeries`, `VerticalProfile`, other `Trajectory` | buffered and written by `end()` (expected to be small; their coverages cut across field groups: PointSeries is point-major by default (or series-major), Trajectory writes one coverage per series) |
 | anything else, including `shapefile` | not supported: `end()` raises `ValueError("Unsupported domain type ...")` once the stream held a *completed* group (one with its group end; an unfinished group is filtered out, and a stream without completed groups ends as an empty collection) |
