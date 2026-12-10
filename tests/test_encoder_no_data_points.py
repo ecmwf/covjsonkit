@@ -9,6 +9,8 @@ unlabelled requests. Only a *date* with no data for any point is still dropped.
 
 import numpy as np
 import pytest
+from area_helpers import AREA_KINDS, DECODERS, TAGS, area_tree
+from area_helpers import decoded as decoded_area
 from conftest import (
     assert_valid_covjson,
     chain,
@@ -22,8 +24,6 @@ from conftest import (
     tip,
 )
 from polytope_feature.datacube.tensor_index_tree import TensorIndexTree
-from test_encoder_area_labels import AREA_KINDS, DECODERS, area_tree
-from test_encoder_area_labels import decoded as decoded_area
 from test_encoder_labels import (
     decoded,
     encode,
@@ -323,21 +323,17 @@ def test_vertical_profile_null_point_kept(labelled):
 # -- Area encoders --
 
 
-def null_row_tags(labelled):
-    p = (0, "P" if labelled else None)
-    return {"row48": {p}, "row49": {p}, "row50": {p}}
-
-
-@LABELLED
+@pytest.mark.parametrize("tags", [{}, TAGS], ids=["untagged", "tagged"])
 @pytest.mark.parametrize("kind", AREA_KINDS)
-def test_area_null_cells_kept(kind, labelled):
-    tree = area_tree(null_row_tags(labelled), step=(0,))
+def test_area_null_cells_kept(kind, tags):
+    """Area features ignore tags: one unlabelled coverage, whatever the tree carries."""
+    tree = area_tree(tags, step=(0,))
     # Row 49 (the middle point) has no data
     leaves(tree)[1].result = [None]  # row 49: the middle point
     covjson = encode(kind, tree)
     assert_valid_covjson(covjson)
     (coverage,) = covjson["coverages"]
-    assert coverage["mars:metadata"].get("label") == ("P" if labelled else None)
+    assert "label" not in coverage["mars:metadata"]
     points = [tuple(p[:2]) for p in coverage["domain"]["axes"]["composite"]["values"]]
     assert points == [(11.0, 48.0), (11.1, 48.0), (11.5, 49.0), (12.0, 50.0)]
     assert list(coverage["ranges"].values())[0]["values"] == [1.0, 2.0, None, 4.0]
@@ -395,10 +391,9 @@ def test_decode_vertical_profile_null_point_is_nan(labelled):
     assert [nan_mask(ds) for ds in datasets] == [[False, False], [True, True], [False, False]]
 
 
-@LABELLED
 @pytest.mark.parametrize("decoder", DECODERS, ids=lambda d: d.__name__)
-def test_decode_area_null_cell_is_nan(decoder, labelled):
-    tree = area_tree(null_row_tags(labelled), step=(0,))
+def test_decode_area_null_cell_is_nan(decoder):
+    tree = area_tree({}, step=(0,))
     leaves(tree)[1].result = [None]  # row 49: the middle point
     (ds,) = decoded_area(encode("polygon", tree), decoder)
     assert nan_mask(ds) == [False, False, True, False]
@@ -468,66 +463,10 @@ def test_decode_string_range_not_cast_to_float(values):
 @pytest.mark.parametrize("values", [["001", "002", None, "004"], [1.0, "x", None, 4.0]], ids=str)
 @pytest.mark.parametrize("decoder", DECODERS, ids=lambda d: d.__name__)
 def test_decode_area_string_range_not_cast_to_float(decoder, values):
-    covjson = encode("polygon", area_tree(null_row_tags(True), step=(0,)))
+    covjson = encode("polygon", area_tree({}, step=(0,)))
     set_range(covjson, 0, values)
     (ds,) = decoded_area(covjson, decoder)
     assert range_of(ds) == as_text(values)
-
-
-# -- Tags must match the point count --
-
-
-def area_args(n_composite, n_levels=1):
-    composite = [[11.0 + i, 48.0] for i in range(n_composite)]
-    values = {"167": [float(i) for i in range(n_composite)]}
-    return {}, {"composite": composite, "t": ["2025-01-01T00:00:00Z"]}, values, n_levels
-
-
-@pytest.mark.parametrize("kind", AREA_KINDS)
-class TestAddCoveragesByTagCount:
-    def encoder(self, kind):
-        return Covjsonkit().encode("CoverageCollection", kind)
-
-    def test_untagged_entries_with_wrong_count_raise(self, kind):
-        """Three composite points but one (untagged) entry: a mismatch, not an unlabelled fallback."""
-        meta, coords, values, n_levels = area_args(3)
-        with pytest.raises(ValueError, match="1:1"):
-            self.encoder(kind).add_coverages_by_tag(meta, coords, values, [[]], n_levels)
-
-    def test_tagged_entries_with_wrong_count_raise(self, kind):
-        meta, coords, values, n_levels = area_args(3)
-        with pytest.raises(ValueError, match="1:1"):
-            self.encoder(kind).add_coverages_by_tag(meta, coords, values, [[(0, "P")], [(1, "Q")]], n_levels)
-
-    def test_count_checked_per_level(self, kind):
-        meta, coords, values, n_levels = area_args(6, n_levels=2)  # 3 points x 2 levels
-        encoder = self.encoder(kind)
-        with pytest.raises(ValueError, match="1:1"):
-            encoder.add_coverages_by_tag(meta, coords, values, [[(0, "P")]] * 2, n_levels)
-        encoder.add_coverages_by_tag(meta, coords, values, [[(0, "P")]] * 3, n_levels)
-        assert len(encoder.covjson["coverages"]) == 1
-
-    def test_values_length_mismatch_raises(self, kind):
-        meta, coords, values, n_levels = area_args(3)
-        values["167"] = values["167"][:2]
-        with pytest.raises(ValueError, match="1:1"):
-            self.encoder(kind).add_coverages_by_tag(meta, coords, values, [[]] * 3, n_levels)
-
-    @pytest.mark.parametrize("tags", [None, []], ids=["none", "empty"])
-    def test_no_tags_gives_one_unlabelled_coverage(self, kind, tags):
-        meta, coords, values, n_levels = area_args(3)
-        encoder = self.encoder(kind)
-        encoder.add_coverages_by_tag(meta, coords, values, tags, n_levels)
-        (coverage,) = encoder.covjson["coverages"]
-        assert "label" not in coverage["mars:metadata"]
-        assert len(coverage["domain"]["axes"]["composite"]["values"]) == 3
-
-    def test_one_untagged_entry_per_point_gives_one_coverage(self, kind):
-        meta, coords, values, n_levels = area_args(3)
-        encoder = self.encoder(kind)
-        encoder.add_coverages_by_tag(meta, coords, values, [[]] * 3, n_levels)
-        (coverage,) = encoder.covjson["coverages"]
-        assert len(coverage["domain"]["axes"]["composite"]["values"]) == 3
 
 
 # -- Multi-date pruning in the step and month walkers --

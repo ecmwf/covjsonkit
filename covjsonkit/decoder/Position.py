@@ -40,7 +40,7 @@ class Position(Decoder):
         for parameter in self.parameters:
             values[parameter] = []
             for range in self.ranges:
-                values[parameter].append(range[parameter]["values"])
+                values[parameter].append(self.range_values(range, parameter))
         return values
 
     def get_coordinates(self):
@@ -186,7 +186,7 @@ class Position(Decoder):
 
                 # Extract parameter values for the current domain
                 for i, j, cov in cov_idx_list:
-                    param_values[i][j] = cov["ranges"][parameter]["values"]
+                    param_values[i][j] = self.range_values(cov["ranges"], parameter)
 
                 long_name = self.get_parameter_metadata(parameter)["observedProperty"]["id"]
 

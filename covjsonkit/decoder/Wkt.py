@@ -42,7 +42,7 @@ class Wkt(Decoder):
         for parameter in self.parameters:
             values[parameter] = []
             for range in self.ranges:
-                values[parameter].append(range[parameter]["values"])
+                values[parameter].append(self.range_values(range, parameter))
             # values[parameter] = [
             #    value for sublist in values[parameter] for value in sublist
             # ]
@@ -92,11 +92,6 @@ class Wkt(Decoder):
 
     @nulls_as_nan
     def to_xarray(self):
-        # One dataset per requested area when several (e.g. labelled polygons) are present
-        return self._to_xarray_per_area()
-
-    @nulls_as_nan
-    def _to_xarray_single(self):
         """Convert a MultiPoint CoverageCollection to an xarray Dataset.
 
         Each coverage corresponds to one time step. The resulting Dataset has

@@ -57,6 +57,14 @@ class TimeSeries(Encoder):
         entries = expand_points_by_tags(self._multipoint_tags, points)
         return self.force_multi or len(entries) > 1
 
+    def _configure_dated_points(self, coords, dates):
+        """Output shape when the points can differ from date to date (one coverage per date).
+
+        MultiPointSeries as soon as more than one point was requested over all the dates, even if
+        no single date holds more than one (a point that first appears at a later date).
+        """
+        return self.force_multi or len(self._requested_points(coords, dates)) > 1
+
     def add_coverage(self, mars_metadata, coords, values, include_z=False):
         new_coverage = {}
         new_coverage["mars:metadata"] = {}
@@ -245,6 +253,9 @@ class TimeSeries(Encoder):
         this via its ``has_forecast_date is False`` fast-path, while the
         MultiPointSeries decoder keys off the ``composite`` axis directly.
         """
+        # The dates of the series share its points: a point that first appears at a later hdate is a
+        # point of the whole series, with null values at the hdates it lacks.
+        self._union_series_points(coords, range_dict, fields["dates"])
         points = len(coords[fields["dates"][0]]["composite"])
         first_date = fields["dates"][0]
 
@@ -452,16 +463,18 @@ class TimeSeries(Encoder):
         if date_key == "hdate" and mars_metadata.get("class") == "ce" and mars_metadata.get("stream") == "efcl":
             return self._collapse_reanalysis(fields, coords, mars_metadata, range_dict)
 
-        points = len(coords[fields["dates"][0]]["composite"])
+        # The points can differ from date to date (a requested point may first appear at a later
+        # date); every date keeps the points it holds, as the streaming encoder does.
+        points = {date: len(coords[date]["composite"]) for date in fields["dates"]}
 
         # Emit-time output-shape decision: force MultiPointSeries when requested,
-        # otherwise auto-upgrade PointSeries -> MultiPointSeries for multi-point requests.
-        use_multi = self._configure_points(coords[fields["dates"][0]], points)
+        # otherwise auto-upgrade PointSeries -> MultiPointSeries when more than one point was requested.
+        use_multi = self._configure_dated_points(coords, fields["dates"])
         self.covjson["domainType"] = "MultiPointSeries" if use_multi else "PointSeries"
 
         for date in fields["dates"]:
             coordinates[date] = []
-            for i, point in enumerate(range(points)):
+            for i in range(points[date]):
                 coordinates[date].append(
                     {
                         "latitude": [coords[date]["composite"][i][0]],
@@ -500,11 +513,13 @@ class TimeSeries(Encoder):
             # spatial point and every level onto a shared t-axis + composite axis.
             levels = fields["levels"] if include_z else fields["levels"][:1]
             for date in fields["dates"]:
+                # The identity mapping (labels) is that of the points of this date.
+                self._multipoint_tags = coords[date].get("tags")
                 # t-axis is identical for all points on a given date.
                 t_values = coordinates[date][0]["t"]
                 # composite values are [x, y] = [lon, lat] per spec (swap from the
                 # internal [lat, lon] storage).
-                pts = [[coords[date]["composite"][i][1], coords[date]["composite"][i][0]] for i in range(points)]
+                pts = [[coords[date]["composite"][i][1], coords[date]["composite"][i][0]] for i in range(points[date])]
                 for num in fields["number"]:
                     val_dict = {}
                     for para in fields["param"]:
@@ -512,7 +527,7 @@ class TimeSeries(Encoder):
                         flat = []
                         first_error = None
                         for step in fields["step"]:
-                            for i in range(points):
+                            for i in range(points[date]):
                                 for level in levels:
                                     key = (date, level, num, para, step)
                                     try:
@@ -535,8 +550,15 @@ class TimeSeries(Encoder):
                     mm.pop("step", None)
                     self.add_multipoint_coverage(mm, t_values, pts, val_dict, include_z=include_z, levels=levels)
         else:
-            for i, label in expand_points_by_tags(coords[fields["dates"][0]].get("tags"), points):
+            date_entries = {
+                date: expand_points_by_tags(coords[date].get("tags"), points[date]) for date in fields["dates"]
+            }
+            # Request order: the n-th requested point of every date, then the next one.
+            for index in range(max(len(entries) for entries in date_entries.values())):
                 for date in fields["dates"]:
+                    if index >= len(date_entries[date]):
+                        continue
+                    i, label = date_entries[date][index]
                     for level in fields["levels"]:
                         for num in fields["number"]:
                             val_dict = {}
@@ -804,17 +826,19 @@ class TimeSeries(Encoder):
             coverage_order.sort(key=lambda k: tag_sort_key(coverages[k]["tag_index"]))
 
         def series_of(cov):
-            """Return ``(t_values, val_dict)`` for one accumulated coverage."""
+            """Return ``(slots, val_dict)`` for one accumulated coverage.
+
+            A slot is ``(valid_time, run_reference)``: two runs valid at the same instant
+            are distinct slots, so cells can be aligned without mixing their runs.
+            """
             params = cov["params"]
             paras = list(params.keys())
             by_slot = {}
             for para in paras:
-                slots = [(stamp, reference) for stamp, _value, reference in params[para]]
-                by_slot[para] = dict(zip(slots, [value for _stamp, value, _reference in params[para]]))
+                by_slot[para] = {(stamp, reference): value for stamp, value, reference in params[para]}
             slots = sorted({slot for values in by_slot.values() for slot in values})
-            t_values = [iso_utc(stamp) for stamp, _occurrence in slots]
             val_dict = {para: [by_slot[para].get(slot) for slot in slots] for para in paras}
-            return t_values, val_dict
+            return slots, val_dict
 
         # Emit-time output-shape decision: a single spatial point stays a
         # PointSeries; several points (or an explicit ``multipointseries``
@@ -881,20 +905,17 @@ class TimeSeries(Encoder):
                     )
                 first_cov = coverages[members[present[0]]]
                 cell_series = {cell: series_of(coverages[members[cell]]) for cell in present}
-                slots = sorted({slot for times, _values in cell_series.values() for slot in self._time_slots(times)})
-                t_values = [stamp for stamp, _occurrence in slots]
+                # Align cells on (valid time, run reference), never on the valid time alone.
+                slots = sorted({slot for cell_slots, _values in cell_series.values() for slot in cell_slots})
+                t_values = [iso_utc(stamp) for stamp, _reference in slots]
                 parameters = [
-                    para for para in param_order if any(para in values for _times, values in cell_series.values())
+                    para for para in param_order if any(para in values for _slots, values in cell_series.values())
                 ]
                 per_cell = []
                 for cell in cells:
-                    times, values = cell_series.get(cell, ([], {}))
-                    per_cell.append(
-                        {
-                            para: [dict(zip(self._time_slots(times), values.get(para, []))).get(slot) for slot in slots]
-                            for para in parameters
-                        }
-                    )
+                    cell_slots, values = cell_series.get(cell, ([], {}))
+                    aligned = {para: dict(zip(cell_slots, values.get(para, []))) for para in parameters}
+                    per_cell.append({para: [aligned[para].get(slot) for slot in slots] for para in parameters})
                 val_dict = {}
                 for para in parameters:
                     # Row-major [t, composite]: t outer, composite (point-major, level) inner.
@@ -908,7 +929,8 @@ class TimeSeries(Encoder):
 
         for key in coverage_order:
             cov = coverages[key]
-            t_values, val_dict = series_of(cov)
+            slots, val_dict = series_of(cov)
+            t_values = [iso_utc(stamp) for stamp, _reference in slots]
             coord_entry = {
                 "latitude": [cov["lat"]],
                 "longitude": [cov["lon"]],
@@ -963,6 +985,9 @@ class TimeSeries(Encoder):
         if not fields["dates"]:
             raise ValueError("No year/month data was found in the result tree.")
         first_date = fields["dates"][0]
+        # The months form one series: a point that first appears at a later month is a point of the
+        # whole series, with null values at the months it lacks.
+        self._union_series_points(coords, range_dict, fields["dates"], empty=[None])
         points = len(coords[first_date]["composite"])
 
         # Build coordinate structures: one entry per spatial point per date.

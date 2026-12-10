@@ -132,7 +132,6 @@ class BoundingBox(Encoder):
                     self.add_coverage(mars_metadata, cov_coords, dv_dict, include_z)
 
         # Return the generated CoverageJSON
-        self.sort_coverages_by_tag()
         return self._finalize_collection()
 
     def from_polytope(self, result, date_key: str = "date") -> dict:
@@ -224,11 +223,8 @@ class BoundingBox(Encoder):
                         mm.pop("step", None)
                     else:
                         mm["Forecast date"] = date
-                    self.add_coverages_by_tag(
-                        mm, cov_coords, val_dict[step], coords[date].get("tags"), len(levels), include_z
-                    )
+                    self.add_coverage(mm, cov_coords, val_dict[step], include_z)
 
-        self.sort_coverages_by_tag()
         return self._finalize_collection()
 
     def from_polytope_month(self, result):
@@ -301,13 +297,10 @@ class BoundingBox(Encoder):
                 mm = mars_metadata.copy()
                 mm["number"] = num
                 mm["Forecast date"] = f"{date}-01T00:00:00Z"
-                self.add_coverages_by_tag(
-                    mm, coordinates[date], val_dict, coords.get(date, {}).get("tags"), len(levels), include_z
-                )
+                self.add_coverage(mm, coordinates[date], val_dict, include_z)
 
         end = time.time()
         logging.debug("Coverage creation: %s", end)
         logging.debug("Coverage creation takes: %s", end - start)
 
-        self.sort_coverages_by_tag()
         return self._finalize_collection()

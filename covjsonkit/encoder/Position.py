@@ -185,11 +185,11 @@ class Position(Encoder):
 
         logging.debug("The parameters added were: %s", self.parameters)  # noqa: E501
 
-        points = len(coords[fields["dates"][0]]["composite"])
-
+        # The points can differ from date to date: a requested point that first appears at a later
+        # date is a point of that date's coverages (not dropped), as in the streaming encoder.
         for date in fields["dates"]:
             coordinates[date] = []
-            for i, point in enumerate(range(points)):
+            for i in range(len(coords[date]["composite"])):
                 coordinates[date].append(
                     {
                         "latitude": [coords[date]["composite"][i][0]],
@@ -219,14 +219,20 @@ class Position(Encoder):
         start = time.time()
         logging.debug("Coverage creation: %s", start)  # noqa: E501
 
-        logging.debug("The points found were: %s", points)  # noqa: E501
         logging.debug("The fields retrieved were: %s", fields)  # noqa: E501
         logging.debug("The range_dict created was: %s", range_dict)  # noqa: E501
 
-        entries = expand_points_by_tags(coords[fields["dates"][0]].get("tags"), points)
+        date_entries = {
+            date: expand_points_by_tags(coords[date].get("tags"), len(coords[date]["composite"]))
+            for date in fields["dates"]
+        }
 
-        for i, label in entries:
+        # Request order: the n-th requested point of every date, then the next one.
+        for index in range(max(len(entries) for entries in date_entries.values())):
             for date in fields["dates"]:
+                if index >= len(date_entries[date]):
+                    continue
+                i, label = date_entries[date][index]
                 for num in fields["number"]:
                     for level in fields["levels"]:
                         val_dict = {}
@@ -347,6 +353,9 @@ class Position(Encoder):
         if not fields["dates"]:
             raise ValueError("No year/month data was found in the result tree.")
 
+        # The months form one series: a point that first appears at a later month is a point of the
+        # whole series, with null values at the months it lacks.
+        self._union_series_points(coords, range_dict, fields["dates"], empty=[None])
         points = len(coords[fields["dates"][0]]["composite"])
 
         # Build one coordinate entry per point per level; the t axis is all months.

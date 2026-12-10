@@ -66,7 +66,7 @@ class Path(Decoder):
         for parameter in self.parameters:
             values[parameter] = []
             for range in self.ranges:
-                values[parameter].append(range[parameter]["values"])
+                values[parameter].append(self.range_values(range, parameter))
         return values
 
     def get_coordinates(self):
@@ -151,9 +151,9 @@ class Path(Decoder):
             number = coverage["mars:metadata"]["number"]
             step = coverage["mars:metadata"]["step"]
             for parameter in self.parameters:
-                values[parameter].setdefault(datetime, {}).setdefault(number, {})[step] = coverage["ranges"][parameter][
-                    "values"
-                ]
+                values[parameter].setdefault(datetime, {}).setdefault(number, {})[step] = self.range_values(
+                    coverage["ranges"], parameter
+                )
 
         datetimes = list(set(datetimes))
         numbers = list(set(numbers))
