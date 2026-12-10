@@ -29,6 +29,8 @@ ALL = [(*P1, [1.0, 2.0]), (*P2, [3.0, 4.0])]
 NONE = [(*P1, [None, None]), (*P2, [None, None])]
 LATER = [(*P1, [1.0, 2.0]), (*P2, [None, 4.0])]  # P2 first appears at the second instant
 DISJOINT = [(*P1, [1.0, None]), (*P2, [None, 4.0])]  # no instant holds both points
+ONLY_P1 = [(*P1, [1.0, 2.0])]
+ONLY_P2 = [(*P2, [3.0, 4.0])]
 
 PARAMS = (("167", "2t", "2 metre temperature"), ("165", "10u", "10 metre U wind component"))
 KINDS = {"position": "PointSeries", "timeseries": "MultiPointSeries"}
@@ -170,6 +172,24 @@ def test_points_present_at_some_instants_only_match_the_encoder(kind, per_date):
     """B6: a requested point missing from a series' first instant keeps its coverage."""
     doc = assert_same(kind, per_date)
     assert len(doc["coverages"]) == (2 if kind == "timeseries" else 4)
+
+
+@pytest.mark.parametrize("kind", KINDS)
+@pytest.mark.parametrize("n_params", [1, 2])
+@pytest.mark.parametrize(
+    "per_date",
+    [
+        [ONLY_P1, ALL],  # growth: P2 appears only at the later date
+        [ALL, ONLY_P1],  # shrink: P2 disappears at the later date
+        [ALL, ONLY_P2],  # shrink: P1 disappears at the later date
+        [ONLY_P1, ONLY_P2],  # disjoint points per date
+        [ONLY_P1, LATER],  # growth, the new point also first appears at a later instant
+    ],
+    ids=["growth", "shrink-p2", "shrink-p1", "disjoint", "growth-later-instant"],
+)
+def test_points_that_differ_from_date_to_date_match_the_encoder(kind, per_date, n_params):
+    """A point first seen at a later date, or lost at a later date, is encoded as the stream encodes it."""
+    assert_same(kind, per_date, n_params=n_params)
 
 
 @pytest.mark.parametrize("kind", KINDS)

@@ -7,8 +7,10 @@
   form one series, so a point first seen at a later one is a point of the whole series, with null values at
   the ones it lacks.
 
-``from_polytope_step`` has no such case: its walker takes the dates as one compressed axis whose leaves are
-shared by all of them, so the points cannot differ from date to date.
+``from_polytope_step`` has no such case in the supported compressed-date layout, where the dates are one
+axis and every spatial leaf is shared by all of them, so the points cannot differ from date to date.
+Separately branched date layouts (one date node per date, each with its own leaves) are not supported by
+that walker.
 """
 
 import numpy as np
