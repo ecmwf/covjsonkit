@@ -481,7 +481,7 @@ class TestDecoder:
             cov["mars:metadata"]["Forecast date"] = cov["mars:metadata"]["date"]
 
         decoder = Grid.Grid(self.covjson)
-        ds = decoder.to_xarray()
+        ds = decoder.to_xarray(legacy=True)
 
         # Param 't' should be in data_vars (no collision with 'datetimes' dim)
         assert "t" in ds.data_vars, f"Expected 't' in data_vars, got {list(ds.data_vars)}"

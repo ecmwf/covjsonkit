@@ -154,7 +154,7 @@ class Grid(Decoder):
         return geojson
 
     @nulls_as_nan
-    def to_xarray(self):
+    def _to_xarray_legacy(self):
         """
         Convert a Grid domainType CoverageJSON CoverageCollection into an xarray.Dataset.
 

@@ -91,7 +91,7 @@ class Wkt(Decoder):
         return geojson
 
     @nulls_as_nan
-    def to_xarray(self):
+    def _to_xarray_legacy(self):
         """Convert a MultiPoint CoverageCollection to an xarray Dataset.
 
         Each coverage corresponds to one time step. The resulting Dataset has

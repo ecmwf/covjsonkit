@@ -80,7 +80,7 @@ def encode_area(kind, tree, method="from_polytope"):
 
 def decoded(covjson, decoder=None):
     if decoder is None:
-        ds = Covjsonkit().decode(covjson).to_xarray()
+        ds = Covjsonkit().decode(covjson).to_xarray(legacy=True)
     else:
-        ds = decoder(covjson).to_xarray()
+        ds = decoder(covjson).to_xarray(legacy=True)
     return ds if isinstance(ds, list) else [ds]

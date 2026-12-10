@@ -6,6 +6,8 @@ import numpy as np
 
 from covjsonkit.Coverage import Coverage
 from covjsonkit.CoverageCollection import CoverageCollection
+from covjsonkit.decoder.dataset import build_dataset
+from covjsonkit.decoder.fields import build_fields
 from covjsonkit.utils import coverage_to_coveragecollection
 
 
@@ -71,7 +73,10 @@ class Decoder(ABC):
             get_coordinates(): Abstract method for extracting coordinate data from the CovJSON.
             get_values(): Abstract method for extracting values from the CovJSON.
             to_geopandas(): Abstract method for converting the CovJSON data to a GeoPandas DataFrame.
-            to_xarray(): Abstract method for converting the CovJSON data to an xarray Dataset.
+            to_xarray(): Convert the CovJSON data to the canonical xarray Dataset (``legacy=True``: the
+                feature's historical layout).
+            to_field_dicts(): Convert the CovJSON data to earthkit-data "list-of-dicts" fields.
+            to_fieldlist(): Convert the CovJSON data to an earthkit-data FieldList (needs earthkit-data).
         """
         # if python dictionary no need for loading, otherwise load json file
         if isinstance(covjson, dict):
@@ -210,8 +215,51 @@ class Decoder(ABC):
         pass
 
     @abstractmethod
-    def to_xarray(self):
-        pass
+    def _to_xarray_legacy(self):
+        """The feature's historical ``to_xarray`` output (``to_xarray(legacy=True)``)."""
+
+    def _fieldset(self):
+        """The generic field extraction of ``self.covjson``, computed once per decoder."""
+        fieldset = getattr(self, "_fieldset_cache", None)
+        if fieldset is None:
+            fieldset = build_fields(self.covjson)
+            self._fieldset_cache = fieldset
+        return fieldset
+
+    def to_xarray(self, time_dims="auto", legacy=False):
+        """Convert the CovJSON data to an ``xarray.Dataset``.
+
+        By default the canonical, earthkit-compatible layout is returned (see
+        ``docs/xarray_refactor_design.md``): the time dimensions ``forecast_reference_time`` + ``step`` (as
+        earthkit-data 1.x; a size-1 one is a scalar coordinate, and ``valid_time`` is an auxiliary
+        coordinate), optional ``number`` / ``levelist`` dimensions and a ``points`` dimension (or
+        ``latitude`` / ``longitude`` for grids).
+
+        Args:
+            time_dims: the time layout (earthkit-data 1.x's ``time_dims``; 0.x called it ``time_dim_mode``).
+                ``"auto"`` (default): ``forecast_reference_time`` + ``step`` when every field's run time is
+                known, else ``valid_time`` (e.g. ``class=ce, stream=efcl`` has no run time).
+                ``"forecast"`` or ``["forecast_reference_time", "step"]``: force that layout (raises if a run
+                time is unknown). ``"valid_time"`` or ``["valid_time"]``: force ``valid_time`` as the
+                only time dimension, never squeezed (raises if valid times collide between runs).
+            legacy: if True, return this feature's historical layout unchanged
+                (``time_dims`` is ignored).
+        """
+        if legacy:
+            return self._to_xarray_legacy()
+        return build_dataset(self._fieldset(), time_dims=time_dims)
+
+    def to_field_dicts(self):
+        """Return earthkit-data "list-of-dicts" fields (one per parameter, run, valid time, level, member)."""
+        return self._fieldset().fields
+
+    def to_fieldlist(self):
+        """Return the data as an earthkit-data FieldList (requires ``covjsonkit[earthkit]``)."""
+        try:
+            import earthkit.data as ekd
+        except ImportError as err:
+            raise ImportError("to_fieldlist requires earthkit-data: pip install covjsonkit[earthkit]") from err
+        return ekd.from_source("list-of-dicts", self.to_field_dicts()).to_fieldlist()
 
     @abstractmethod
     def to_geojson(self):

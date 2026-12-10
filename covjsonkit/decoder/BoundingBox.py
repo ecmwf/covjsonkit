@@ -153,7 +153,7 @@ class BoundingBox(Decoder):
         return geojson
 
     @nulls_as_nan
-    def to_xarray(self):
+    def _to_xarray_legacy(self):
         dims = ["datetimes", "number", "steps", "points"]
         dataarraydict = {}
 

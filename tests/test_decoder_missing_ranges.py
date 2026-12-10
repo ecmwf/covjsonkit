@@ -202,3 +202,55 @@ def test_point_series_without_forecast_date_missing_range_decodes_as_nan():
         coverage["mars:metadata"].pop("Forecast date", None)
     check_omitted(covjson)
     check_nan_where_missing(decoded(covjson), 1)
+
+
+# --- the default (canonical) decoder: build_fields / build_dataset ---------------------------------------
+
+DEFAULT_CASES = [
+    ("boundingbox", POINTS, None),
+    ("polygon", POINTS, None),
+    ("circle", POINTS, None),
+    ("frame", POINTS, None),
+    ("shapefile", POINTS, None),
+    ("pointseries", POINTS, None),
+    ("pointseries", POINTS[:1], None),
+    ("position", POINTS, None),
+    ("position", POINTS[:1], None),
+    ("verticalprofile", POINTS, (500,)),
+    ("verticalprofile", POINTS[:1], (500,)),
+    ("grid", POINTS[:1], None),
+]
+DEFAULT_IDS = [f"{kind}-{len(points)}" for kind, points, _ in DEFAULT_CASES]
+
+
+@pytest.mark.parametrize("kind,points,levels", DEFAULT_CASES, ids=DEFAULT_IDS)
+def test_default_decoder_missing_range_decodes_as_nan(kind, points, levels):
+    """``to_xarray()`` keeps the declared parameter and reads its absent range as NaN."""
+    covjson = encode(kind, two_date_tree(points, levels=levels))
+    check_omitted(covjson)
+    decoder = Covjsonkit().decode(covjson)
+    ds = decoder.to_xarray()
+    assert set(ds.data_vars) == {"2t", "tp"}
+    assert ds["2t"].dims == ds["tp"].dims and ds["2t"].shape == ds["tp"].shape
+    two_t_values, tp_values = ds["2t"].values.reshape(2, -1), ds["tp"].values.reshape(2, -1)
+    assert not np.isnan(two_t_values).any()
+    assert tp_values[0].tolist() == [total_precipitation(i) for i in range(len(points))]
+    assert np.isnan(tp_values[1]).all()
+    # the field layer has no field (rather than an error) for the absent range
+    fields = decoder.to_field_dicts()
+    assert [f["parameter"]["variable"] for f in fields].count("tp") == 1
+    assert [f["parameter"]["variable"] for f in fields].count("2t") == 2
+
+
+def test_default_decoder_range_missing_from_first_coverage():
+    """A parameter absent from the *first* coverage is still a variable, NaN there."""
+    covjson = encode("boundingbox")
+    # tp now exists on the second date only: swap it between the two coverages
+    first_cov, second_cov = covjson["coverages"]
+    first_cov["ranges"], second_cov["ranges"] = (
+        {"2t": first_cov["ranges"]["2t"]},
+        {**second_cov["ranges"], "tp": first_cov["ranges"]["tp"]},
+    )
+    ds = Covjsonkit().decode(covjson).to_xarray()
+    assert np.isnan(ds["tp"].values[0]).all()
+    assert ds["tp"].values[1].tolist() == [total_precipitation(i) for i in range(2)]

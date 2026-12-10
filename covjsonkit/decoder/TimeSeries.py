@@ -173,7 +173,7 @@ class TimeSeries(Decoder):
 
     # function to convert covjson to xarray dataset
     @nulls_as_nan
-    def to_xarray(self):
+    def _to_xarray_legacy(self):
         if self.multipoint:
             return self._to_xarray_multipoint()
         # Monthly-means fast path: coverages produced by from_polytope_month() pack all
