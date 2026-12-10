@@ -5,9 +5,8 @@ try:
     from rasterio.transform import from_origin
 except ImportError:
     rasterio = None
-from scipy.spatial import cKDTree
-
 import xarray as xr
+from scipy.spatial import cKDTree
 
 from .decoder import Decoder, nulls_as_nan
 
@@ -35,7 +34,7 @@ class Grid(Decoder):
         for parameter in self.parameters:
             values[parameter] = []
             for range in self.ranges:
-                values[parameter].append(range[parameter]["values"])
+                values[parameter].append(self.range_values(range, parameter))
             # values[parameter] = [
             #    value for sublist in values[parameter] for value in sublist
             # ]
@@ -202,14 +201,18 @@ class Grid(Decoder):
         lat = np.array(domain[lat_axis]["values"])
         lon = np.array(domain[lon_axis]["values"])
 
-        # Prepare arrays for each parameter
+        # Prepare arrays for each parameter any coverage holds (a coverage without data for a
+        # parameter has no range for it, and leaves NaN).
+        parameter_names = list(
+            dict.fromkeys(pname for coverage in self.covjson["coverages"] for pname in coverage["ranges"])
+        )
         data_arrays = {
             pname: np.full(
                 (len(times), len(numbers), len(steps), len(levels), len(lat), len(lon)),
                 np.nan,
                 dtype=float,
             )
-            for pname in first_cov["ranges"].keys()
+            for pname in parameter_names
         }
 
         # Fill arrays

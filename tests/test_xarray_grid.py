@@ -1,7 +1,7 @@
 import numpy as np
+import xarray as xr
 from conftest import assert_valid_covjson
 
-import xarray as xr
 from covjsonkit.api import Covjsonkit
 
 

@@ -183,7 +183,7 @@ class TestPointSeries:
         assert_schema(fs)
         assert len(fs.fields) == 2
         assert_slots(fs, [48.0], [11.0])
-        assert list(fs.slots["label"]) == [None] and list(fs.slots["area_id"]) == [None]
+        assert list(fs.slots["label"]) == [None]
         assert fs.time_fallback is False and fs.grid_shape is None
         f0, f1 = fs.fields
         assert f0["parameter"] == {"variable": "2t", "units": "K"}
@@ -310,7 +310,6 @@ class TestAreas:
         assert_schema(fs)
         assert fs.domain_type == "MultiPoint"
         assert_slots(fs, [48.0, 50.0], [11.0, 13.0])
-        assert list(fs.slots["area_id"]) == [0, 0]
         assert len(fs.fields) == 2
         assert_values(only(fs, valid="2025-01-01T00:00:00"), [264.9, 265.1])
         assert_values(only(fs, valid="2025-01-01T06:00:00"), [263.8, 264.2])
@@ -320,7 +319,6 @@ class TestAreas:
         tree = forecast_tree([(48.0, 11.0, [264.9, 263.8]), (50.0, 13.0, [265.1, 264.2])], step=(0, 6))
         fs = build_fields(encode("Polygon", tree))
         assert_slots(fs, [48.0, 50.0], [11.0, 13.0])
-        assert list(fs.slots["area_id"]) == [0, 0]
         assert_values(only(fs, valid="2025-01-01T00:00:00"), [264.9, 265.1])
         assert_values(only(fs, valid="2025-01-01T06:00:00"), [263.8, 264.2])
 
@@ -334,7 +332,6 @@ class TestAreas:
         fs = build_fields(covjson)
         assert_schema(fs)
         assert_slots(fs, [48.0, 49.0, 50.0], [11.0, 12.0, 13.0])  # 3, not 3 x 2
-        assert list(fs.slots["area_id"]) == [0, 0, 0]
         assert len(fs.fields) == 4
         assert_values(only(fs, valid="2025-01-01T00:00:00", level=850), [1.0, 11.0, 21.0])
         assert_values(only(fs, valid="2025-01-01T06:00:00", level=850), [2.0, 12.0, 22.0])
@@ -366,9 +363,8 @@ class TestAreas:
         assert_schema(fs)
         # 6 slots: the shared grid point appears once per area, in distinct slots.
         assert_slots(fs, [48.0, 48.0, 49.0, 49.0, 49.0, 50.0], [11.0, 12.0, 12.0, 12.0, 13.0, 13.0])
-        assert list(fs.slots["area_id"]) == [0, 0, 0, 1, 1, 1]
         assert list(fs.slots["label"]) == [None] * 6
-        assert fs.has_areas and not fs.has_labels
+        assert not fs.has_labels
         assert [(f["ensemble"]["member"], f["time"]["valid_datetime"].hour) for f in fs.fields] == [
             (0, 0),
             (0, 6),
@@ -381,24 +377,34 @@ class TestAreas:
         # NaN placement: area A absent, area B has a null in its middle point
         assert_values(only(fs, member=1, valid="2025-01-01T06:00:00"), [NAN, NAN, NAN, 1110, NAN, 1112])
 
-    def test_labelled_areas_use_the_label_as_area_id(self):
+    def test_labelled_areas_keep_separate_slots(self):
         """Hand-written: labels come from mars:metadata.label (labels branch not merged)."""
         cov_n = hand_cov({**META, "label": "north"}, [T0], composite=XY2, ranges={"2t": ndarray([1.0, 2.0])})
         cov_s = hand_cov({**META, "label": "south"}, [T0], composite=XY2, ranges={"2t": ndarray([3.0, 4.0])})
         fs = build_fields(collection([cov_n, cov_s]))
         # identical geometry under two labels stays in two sets of slots
         assert_slots(fs, [48.0, 50.0, 48.0, 50.0], [11.0, 12.0, 11.0, 12.0])
-        assert list(fs.slots["area_id"]) == ["north", "north", "south", "south"]
         assert list(fs.slots["label"]) == ["north", "north", "south", "south"]
         assert fs.has_labels
         assert_values(fs.fields[0], [1.0, 2.0, 3.0, 4.0])
 
-    def test_unlabelled_identical_areas_are_one_area(self):
+    def test_unlabelled_identical_areas_of_different_members_share_slots(self):
         a = hand_cov(META, [T0], composite=XY2, ranges={"2t": ndarray([1.0, 2.0])})
         b = hand_cov({**META, "number": 1}, [T0], composite=XY2, ranges={"2t": ndarray([3.0, 4.0])})
         fs = build_fields(collection([a, b]))
         assert_slots(fs, [48.0, 50.0], [11.0, 12.0])
-        assert list(fs.slots["area_id"]) == [0, 0]
+
+    @pytest.mark.parametrize("absent_first", [False, True])
+    def test_identical_unlabelled_areas_with_different_ranges_stay_apart(self, absent_first):
+        """Which ranges a coverage has (or their order) does not decide which area it is."""
+        full = hand_cov(META, [T0], composite=XY2, ranges={"tp": ndarray([10.0, 20.0]), "2t": ndarray([1.0, 2.0])})
+        partial = hand_cov(META, [T0], composite=XY2, ranges={"2t": ndarray([3.0, 4.0])})
+        fs = build_fields(collection([partial, full] if absent_first else [full, partial]))
+        assert_slots(fs, [48.0, 50.0, 48.0, 50.0], [11.0, 12.0, 11.0, 12.0])
+        first_two_t, second_two_t = ([3.0, 4.0], [1.0, 2.0]) if absent_first else ([1.0, 2.0], [3.0, 4.0])
+        assert_values(only(fs, variable="2t"), first_two_t + second_two_t)
+        tp = [NAN, NAN, 10.0, 20.0] if absent_first else [10.0, 20.0, NAN, NAN]
+        assert_values(only(fs, variable="tp"), tp)
 
     def test_label_with_different_points_is_an_error(self):
         a = hand_cov({**META, "label": "x"}, [T0], composite=XY2, ranges={"2t": ndarray([1.0, 2.0])})
@@ -578,7 +584,6 @@ class TestGrid:
         np.testing.assert_array_equal(fs.grid_longitudes, [11.0, 12.0, 13.0])
         assert_slots(fs, [48.0] * 3 + [50.0] * 3, [11.0, 12.0, 13.0] * 2)
         assert fs.slots["latitude"].to_numpy().reshape(fs.grid_shape)[:, 0].tolist() == [48.0, 50.0]
-        assert list(fs.slots["area_id"]) == [None] * 6
         assert len(fs.fields) == 2
         assert_values(only(fs, valid="2025-01-01T00:00:00"), [491.0, 492.0, 493.0, 511.0, 512.0, 513.0])
         assert_values(only(fs, valid="2025-01-01T06:00:00"), [491.5, 492.5, 493.5, 511.5, 512.5, 513.5])
@@ -886,10 +891,45 @@ class TestCollisions:
         fs = build_fields(collection([a, b, c], domain_type="PointSeries"))
         assert fs.time_fallback is False
         assert list(fs.slots["label"]) == ["bonn", "reading", "bonn-2"]
-        assert list(fs.slots["area_id"]) == [None, None, None]
         assert_slots(fs, [50.7, 51.4, 50.7], [7.1, -1.0, 7.1])
         (field,) = fs.fields
         assert_values(field, [1.0, 2.0, 3.0])
+
+
+class TestParameterSplitPoints:
+    """Point features split across coverages by parameter: identity is the label, else the occurrence.
+
+    Identical unlabelled coverages at the same member/run/time/level are separate occurrences, even with
+    disjoint parameter sets; a producer that splits one identity across coverages must label them alike.
+    """
+
+    @staticmethod
+    def fragments(domain_type, label):
+        meta = {**META, "label": label} if label is not None else META
+        kwargs = {"z": [500]} if domain_type == "VerticalProfile" else {}
+        one = hand_cov(
+            meta, [T0], x=[7.1], y=[50.7], ranges={"2t": ndarray([1.0], [], [])}, domain_type=domain_type, **kwargs
+        )
+        two = hand_cov(
+            meta, [T0], x=[7.1], y=[50.7], ranges={"tp": ndarray([2.0], [], [])}, domain_type=domain_type, **kwargs
+        )
+        return collection([one, two], domain_type=domain_type)
+
+    @pytest.mark.parametrize("domain_type", ["PointSeries", "VerticalProfile"])
+    def test_unlabelled_fragments_are_separate_occurrences(self, domain_type):
+        fs = build_fields(self.fragments(domain_type, None))
+        assert_slots(fs, [50.7, 50.7], [7.1, 7.1])
+        assert list(fs.slots["occurrence"]) == [0, 1]
+        assert_values(only(fs, variable="2t"), [1.0, NAN])
+        assert_values(only(fs, variable="tp"), [NAN, 2.0])
+
+    @pytest.mark.parametrize("domain_type", ["PointSeries", "VerticalProfile"])
+    def test_fragments_with_a_consistent_label_share_one_slot(self, domain_type):
+        fs = build_fields(self.fragments(domain_type, "bonn"))
+        assert_slots(fs, [50.7], [7.1])
+        assert list(fs.slots["label"]) == ["bonn"]
+        assert_values(only(fs, variable="2t"), [1.0])
+        assert_values(only(fs, variable="tp"), [2.0])
 
 
 # --- normalisation ----------------------------------------------------------------------------------
@@ -986,7 +1026,6 @@ class TestNormalisation:
     def test_coverage_level_domain_type_and_single_coverage_input(self):
         cov = hand_cov(META, [T0], composite=XY2, ranges={"2t": ndarray([1.0, 2.0])}, domain_type="MultiPoint")
         fs = build_fields(cov)  # a bare Coverage, domainType on its domain
-        assert list(fs.slots["area_id"]) == [0, 0]
         assert_values(fs.fields[0], [1.0, 2.0])
 
     def test_units_and_parameter_info_from_collection_parameters(self):
@@ -1004,7 +1043,7 @@ class TestNormalisation:
     def test_empty_collection(self):
         fs = build_fields(collection([]))
         assert fs.fields == [] and len(fs.slots) == 0
-        assert list(fs.slots.columns) == ["latitude", "longitude", "label", "area_id", "occurrence"]
+        assert list(fs.slots.columns) == ["latitude", "longitude", "label", "occurrence"]
 
 
 # --- earthkit acceptance (optional dependency) ----------------------------------------------------------

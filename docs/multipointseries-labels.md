@@ -37,9 +37,17 @@ when no labels were supplied. For mixed tagged/untagged trees the untagged cells
 follow the tagged requests, as in #121; absent labels in a mixed label array are
 `null`. Trees without tags get no extension members.
 
-Single-request PointSeries, position, vertical profile and polygon outputs use
-`mars:metadata.label` only when supplied. Polygons remain one coverage per
-polygon per field, including duplicated overlap cells, with or without labels.
+Single-request PointSeries, position and vertical profile outputs use
+`mars:metadata.label` only when supplied.
+
+Labels apply to point features only (timeseries, position, vertical profile).
+Area features (polygon, bounding box, circle, frame, shapefile) and trajectories
+ignore any tags and produce the same output as without labels.
+
+Compatibility note for area features: the tree walkers they share with the point
+encoders now keep cells that have no data, with `null` values (so coordinates and
+values stay aligned), and leave out dates or runs that have no data at all.
+Before this change such cells were dropped from area output.
 
 The auto-switch uses the **requested-point count**, so two requests on one cell
 still produce MultiPointSeries with a one-cell composite and mapping `[0, 0]`.
@@ -53,13 +61,25 @@ The default returns one canonical Dataset with forecast_reference_time/step
 (or valid_time when the run is unknown), optional number/levelist, then points.
 `legacy=True` keeps the pre-refactor layouts, including the list of datasets
 for several member/run coverages. Its mapping expansion is unchanged from #154.
+
+Point identity in the default decoder: a coverage is identified by its `label`,
+else by its points plus the occurrence among identical coverages at the same
+member, run, valid time and level. The parameters a coverage carries do not
+matter, so identical unlabelled coverages are separate occurrences (separate
+points, values kept) even when their parameter sets are disjoint. A producer
+that splits one point's data across several coverages (for example one coverage
+per parameter) must give those coverages the same label, and they then share one
+point. The same occurrence rule keeps separate unlabelled areas apart internally;
+no area identifier is exposed.
+
 GeoJSON/get_coordinates continue describing the unique domain cells; clients
 requiring request identities should read the extension members or use xarray.
 
 ## Tree interface
 
 Read leaf `(index, label)` tags, not latitude-node tags. For bulk nodes, use
-`tags_of_point(i)`, never the union in `node.tags`. Newer normal longitude leaves
+`tags_of_point(i)` (or, on polytope 2.1.21, the per-point `point_tags` list),
+never the union in `node.tags`. Newer normal longitude leaves
 also carry per-value tag tables: split their values/results and read
 `tags_of_point(i)` for each. Older leaves without per-value tables retain the
 node-tag fallback; compressed multi-cell leaves with only a union of tags cannot

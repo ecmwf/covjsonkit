@@ -17,6 +17,7 @@ import sys
 
 import numpy as np
 import pytest
+import xarray as xr
 from conftest import forecast_tree
 from test_decoder_dataset import (
     DAY,
@@ -30,7 +31,6 @@ from test_decoder_dataset import (
 )
 from test_decoder_fields import encode, forecast
 
-import xarray as xr
 from covjsonkit.api import Covjsonkit
 from covjsonkit.decoder import (
     BoundingBox,

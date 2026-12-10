@@ -1,6 +1,5 @@
 import numpy as np
 import pandas as pd
-
 import xarray as xr
 
 from .decoder import Decoder, nulls_as_nan
@@ -44,7 +43,7 @@ class TimeSeries(Decoder):
         for parameter in self.parameters:
             values[parameter] = []
             for range in self.ranges:
-                values[parameter].append(range[parameter]["values"])
+                values[parameter].append(self.range_values(range, parameter))
         return values
 
     def get_coordinates(self):
@@ -257,7 +256,7 @@ class TimeSeries(Decoder):
                 param_values = [[[] for _ in range(len(datetime))] for _ in range(len(nums))]
 
                 for i, j, cov in cov_idx_list:
-                    param_values[i][j] = cov["ranges"][parameter]["values"]
+                    param_values[i][j] = self.range_values(cov["ranges"], parameter)
 
                 long_name = self.get_parameter_metadata(parameter)["observedProperty"]["id"]
 
@@ -324,7 +323,7 @@ class TimeSeries(Decoder):
 
             dataarraydict = {}
             for parameter in self.parameters:
-                values = coverage["ranges"][parameter]["values"]
+                values = self.range_values(coverage["ranges"], parameter)
                 long_name = self.get_parameter_metadata(parameter)["observedProperty"]["id"]
 
                 if long_name == "t":
@@ -397,7 +396,7 @@ class TimeSeries(Decoder):
 
             dataarraydict = {}
             for parameter in self.parameters:
-                flat = coverage["ranges"][parameter]["values"]
+                flat = self.range_values(coverage["ranges"], parameter)
                 # Reshape row-major [t, composite] -> nested [t][composite].
                 arr = [flat[j * n_c : (j + 1) * n_c] for j in range(n_t)]
 

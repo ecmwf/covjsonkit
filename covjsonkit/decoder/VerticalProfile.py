@@ -54,7 +54,7 @@ class VerticalProfile(Decoder):
         for parameter in self.parameters:
             values[parameter] = []
             for range in self.ranges:
-                values[parameter].append(range[parameter]["values"])
+                values[parameter].append(self.range_values(range, parameter))
         return values
 
     def to_geopandas(self):
@@ -174,9 +174,9 @@ class VerticalProfile(Decoder):
                                     and coverage["domain"]["axes"][self.y_name]["values"][0] == latitude[0]
                                     and coverage["domain"]["axes"]["t"]["values"][0] == new_step
                                 ):
-                                    param_values[parameter][domain_idx][i][j][k] = coverage["ranges"][parameter][
-                                        "values"
-                                    ]
+                                    param_values[parameter][domain_idx][i][j][k] = self.range_values(
+                                        coverage["ranges"], parameter
+                                    )
 
             for parameter in self.parameters:
                 param_coords = {

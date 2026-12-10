@@ -4,9 +4,9 @@ from copy import deepcopy
 
 import numpy as np
 import pytest
+from area_helpers import TAGS, area_tree
 from conftest import chain, forecast_tree, node, tip
 from polytope_feature.datacube.tensor_index_tree import TensorIndexTree
-from test_encoder_area_labels import TAGS, area_tree
 from test_encoder_labels import tagged, vp_tree
 from test_encoder_no_data_points import make_null_point
 
@@ -123,17 +123,96 @@ def test_point_coverages_keep_label_or_unlabelled_occurrences(feature, labelled)
 
 
 @pytest.mark.parametrize("labelled,identical", [(True, False), (False, False), (False, True)])
-def test_polygon_coverages_have_area_id_and_keep_overlap(labelled, identical):
-    ds = Covjsonkit().decode(labelled_polygons(labelled, identical)).to_xarray()
-    ids = ["P", "Q"] if labelled else [0, 1]
-    counts = [4, 4] if identical else [3, 2]
-    assert ds.area_id.values.tolist() == [ids[0]] * counts[0] + [ids[1]] * counts[1]
-    assert ds.sizes["points"] == sum(counts)
-    if labelled:
-        assert ds.label.values.tolist() == ds.area_id.values.tolist()
-    else:
-        assert "label" not in ds.coords
-    assert ds.longitude.values.tolist().count(11.5) == 2
+def test_polygon_tags_give_one_unlabelled_area(labelled, identical):
+    """Area features take no labels: tags are ignored, the decoder gives one area without label or area_id."""
+    covjson = labelled_polygons(labelled, identical)
+    assert all("label" not in c["mars:metadata"] for c in covjson["coverages"])
+    ds = Covjsonkit().decode(covjson).to_xarray()
+    assert ds.sizes["points"] == 4
+    assert "label" not in ds.coords and "area_id" not in ds.coords
+    assert ds.longitude.values.tolist().count(11.5) == 1
+
+
+def separate_polygons(area_a, area_b):
+    """The encoded polygon output (one coverage per step) read as two areas of one request.
+
+    The encoders write one area per coverage set; the case of several areas (other producers, older
+    output) is built by hand: area A lists the grid points ``area_a`` (indices of the four of
+    ``area_tree``), area B lists ``area_b`` with its values shifted by 1000. Neither area has a label.
+    """
+    covjson = labelled_polygons(False)
+    areas = []
+    for indices, offset in ((area_a, 0.0), (area_b, 1000.0)):
+        for coverage in deepcopy(covjson["coverages"]):
+            axes = coverage["domain"]["axes"]["composite"]
+            axes["values"] = [axes["values"][i] for i in indices]
+            for rng in coverage["ranges"].values():
+                rng["values"] = [rng["values"][i] + offset for i in indices]
+                rng["shape"] = [len(indices)]
+            areas.append(coverage)
+    covjson["coverages"] = areas
+    return covjson
+
+
+@pytest.mark.parametrize(
+    "area_a,area_b",
+    [((0, 1, 2), (2, 3)), ((0, 1, 2, 3), (0, 1, 2, 3))],
+    ids=["overlapping", "identical"],
+)
+def test_default_decoder_keeps_unlabelled_areas_apart(area_a, area_b):
+    """Overlapping or identical unlabelled areas keep their own points; values stay with their area."""
+    base = labelled_polygons(False)
+    assert len(base["coverages"]) == 2  # steps 0 and 6
+    covjson = separate_polygons(area_a, area_b)
+    assert len(covjson["coverages"]) == 4
+    assert all("label" not in c["mars:metadata"] for c in covjson["coverages"])
+    composite = base["coverages"][0]["domain"]["axes"]["composite"]
+    assert composite["coordinates"][:2] == ["x", "y"]
+    lons = [v[0] for v in composite["values"]]
+    lats = [v[1] for v in composite["values"]]
+    cells = [next(iter(c["ranges"].values()))["values"] for c in base["coverages"]]  # [step][cell]
+
+    decoder = Covjsonkit().decode(covjson)
+    ds = decoder.to_xarray()
+    assert "area_id" not in ds.coords and "area_id" not in ds.variables and "label" not in ds.coords
+    assert ds.sizes["points"] == len(area_a) + len(area_b)
+    assert ds.latitude.values.tolist() == [lats[i] for i in area_a + area_b]
+    assert ds.longitude.values.tolist() == [lons[i] for i in area_a + area_b]
+    values = next(iter(ds.data_vars.values()))
+    assert values.dims == ("step", "points")
+    for row in range(2):
+        expected = [cells[row][i] for i in area_a] + [cells[row][i] + 1000.0 for i in area_b]
+        assert values.values[row].tolist() == expected
+    fields = decoder.to_field_dicts()
+    assert len(fields) == 2
+    for field, row in zip(fields, range(2)):
+        expected = [cells[row][i] for i in area_a] + [cells[row][i] + 1000.0 for i in area_b]
+        assert field["values"].tolist() == expected
+
+
+@pytest.mark.parametrize("reverse", [False, True])
+def test_default_decoder_identical_areas_with_an_absent_range(reverse):
+    """The second of two identical unlabelled areas lacks a parameter: still two areas, NaN where absent."""
+    covjson = separate_polygons((0, 1, 2, 3), (0, 1, 2, 3))
+    name = next(iter(covjson["parameters"]))
+    covjson["parameters"]["tp"] = deepcopy(covjson["parameters"][name])
+    area_a, area_b = covjson["coverages"][:2], covjson["coverages"][2:]
+    for coverage in area_a:  # area A also has "tp" (listed before the other range), area B does not
+        rng = deepcopy(coverage["ranges"][name])
+        rng["values"] = [v + 500.0 for v in rng["values"]]
+        coverage["ranges"] = {"tp": rng, **coverage["ranges"]}
+    covjson["coverages"] = area_b + area_a if reverse else area_a + area_b
+    ds = Covjsonkit().decode(covjson).to_xarray()
+    assert ds.sizes["points"] == 8 and "area_id" not in ds.coords
+    two_t, tp = ds[name].values, ds["tp"].values
+    for row in range(2):
+        a_values, b_values = two_t[row][:4].tolist(), two_t[row][4:].tolist()
+        if reverse:
+            a_values, b_values = b_values, a_values
+        assert b_values == [v + 1000.0 for v in a_values]  # B carries the +1000 shift
+        a_tp, b_tp = (tp[row][4:], tp[row][:4]) if reverse else (tp[row][:4], tp[row][4:])
+        assert a_tp.tolist() == [v + 500.0 for v in a_values]
+        assert np.isnan(b_tp).all()
 
 
 def test_label_types_are_not_coerced_to_identical_strings():
@@ -242,18 +321,8 @@ def test_unknown_run_mapping_uses_valid_time_and_forced_forecast_raises():
         decoder.to_xarray(time_dims="forecast")
 
 
-def test_integer_and_string_polygon_labels_stay_distinct_area_ids():
-    covjson = labelled_polygons()
-    for coverage in covjson["coverages"]:
-        coverage["mars:metadata"]["label"] = 0 if coverage["mars:metadata"]["label"] == "P" else "0"
-    ds = Covjsonkit().decode(covjson).to_xarray()
-    assert ds.area_id.values.tolist() == [0, 0, 0, "0", "0"]
-    assert ds.label.values.tolist() == [0, 0, 0, "0", "0"]
-
-
 def test_earthkit_coveragejson_reader_matches_direct_decoder(tmp_path):
     import orjson
-
     import xarray as xr
 
     ekd = pytest.importorskip("earthkit.data")

@@ -15,6 +15,7 @@ import datetime as _dt
 import numpy as np
 import pandas as pd
 import pytest
+import xarray as xr
 from conftest import chain, make_point, node, tip
 from polytope_feature.datacube.tensor_index_tree import TensorIndexTree
 from test_decoder_fields import (
@@ -39,7 +40,6 @@ from test_decoder_fields import (
     two_run_pointseries,
 )
 
-import xarray as xr
 from covjsonkit.decoder.dataset import build_dataset
 from covjsonkit.decoder.fields import build_fields
 
@@ -405,7 +405,7 @@ class TestPointFeatures:
         assert ds.latitude.dims == ("points",) and ds.longitude.dims == ("points",)
         assert ds.latitude.attrs["standard_name"] == "latitude" and ds.latitude.attrs["units"] == "degrees_north"
         assert ds.longitude.attrs["standard_name"] == "longitude" and ds.longitude.attrs["units"] == "degrees_east"
-        assert "levelist" not in ds.coords and "label" not in ds.coords and "area_id" not in ds.coords
+        assert "levelist" not in ds.coords and "label" not in ds.coords
         assert "step" not in ds.coords
 
     def test_run_time_is_kept_as_aux_coord(self):
@@ -711,16 +711,13 @@ class TestAreasAndLabels:
     def test_bounding_box_has_one_area(self):
         ds = ds_of(case_bbox_surface())
         assert_dataset(ds, ["valid_time", "points"], [2, 2])
-        assert ds.area_id.dims == ("points",)
-        np.testing.assert_array_equal(ds.area_id.values, [0, 0])
-        assert ds.area_id.dtype == np.int64
+        assert "area_id" not in ds.coords and "area_id" not in ds.variables
         assert "label" not in ds.coords
         np.testing.assert_array_equal(ds["2t"].values, [[264.9, 265.1], [263.8, 264.2]])
 
     def test_bounding_box_levels_one_slot_per_point(self):
         ds = ds_of(case_bbox_levels())
         assert_dataset(ds, ["valid_time", "levelist", "points"], [2, 2, 3])
-        np.testing.assert_array_equal(ds.area_id.values, [0, 0, 0])
         np.testing.assert_array_equal(ds["t"].sel(levelist=850).values, [[1.0, 11.0, 21.0], [2.0, 12.0, 22.0]])
         np.testing.assert_array_equal(ds["t"].sel(levelist=500).values, [[3.0, 13.0, 23.0], [4.0, 14.0, 24.0]])
 
@@ -729,8 +726,7 @@ class TestAreasAndLabels:
         assert_dataset(ds, ["valid_time", "number", "points"], [2, 2, 6])
         np.testing.assert_array_equal(ds.latitude.values, [48.0, 48.0, 49.0, 49.0, 49.0, 50.0])
         np.testing.assert_array_equal(ds.longitude.values, [11.0, 12.0, 12.0, 12.0, 13.0, 13.0])
-        np.testing.assert_array_equal(ds.area_id.values, [0, 0, 0, 1, 1, 1])
-        assert "label" not in ds.coords
+        assert "label" not in ds.coords and "area_id" not in ds.coords
         v = ds["2t"]
         np.testing.assert_array_equal(v.sel(number=0).isel(valid_time=0).values, [0, 1, 2, 10, 11, 12])
         np.testing.assert_array_equal(v.sel(number=0).isel(valid_time=1).values, [100, 101, 102, 110, 111, 112])
@@ -742,12 +738,11 @@ class TestAreasAndLabels:
         assert_dataset(ds, ["valid_time", "points"], [2, 2])
         assert ds.label.dims == ("points",)
         assert list(ds.label.values) == ["bonn", "reading"]
-        assert "area_id" not in ds.coords
         np.testing.assert_array_equal(ds.latitude.values, [50.7, 51.4])
         np.testing.assert_array_equal(ds.longitude.values, [7.1, -1.0])
         np.testing.assert_array_equal(ds["2t"].values, [[1.0, 3.0], [2.0, 4.0]])
 
-    def test_labelled_areas_have_label_and_area_id(self):
+    def test_labelled_areas_have_label(self):
         n = hand_cov(
             {**META, "label": "north"},
             [T0],
@@ -764,8 +759,7 @@ class TestAreasAndLabels:
         )
         ds = ds_of(collection([n, s]))
         assert list(ds.label.values) == ["north", "north", "south", "south"]
-        assert list(ds.area_id.values) == ["north", "north", "south", "south"]
-        assert ds.area_id.dtype.kind == "U"
+        assert "area_id" not in ds.coords
         np.testing.assert_array_equal(ds["2t"].values.ravel(), [1.0, 2.0, 3.0, 4.0])
 
 

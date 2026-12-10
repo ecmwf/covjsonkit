@@ -209,12 +209,6 @@ def case_verticalprofile_labels():
     return labelled_points("verticalprofile")
 
 
-def case_polygon_labels():
-    from test_decoder_stack_labels import labelled_polygons
-
-    return labelled_polygons()
-
-
 BUILDERS = {name: globals()[f"case_{name}"] for name in CASE_NAMES}
 
 
@@ -225,8 +219,9 @@ def generate_case(name):
     case_dir.mkdir()
 
     covjson = BUILDERS[name]()
+    # A final newline keeps the end-of-file pre-commit hook quiet.
     (case_dir / "input.json").write_bytes(
-        orjson.dumps(covjson, option=orjson.OPT_INDENT_2 | orjson.OPT_SERIALIZE_NUMPY)
+        orjson.dumps(covjson, option=orjson.OPT_INDENT_2 | orjson.OPT_SERIALIZE_NUMPY | orjson.OPT_APPEND_NEWLINE)
     )
 
     # Decode the STORED input, exactly as the test does.

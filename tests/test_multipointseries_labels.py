@@ -9,6 +9,7 @@ from conftest import (
     reforecast_separate_datetime_tree,
     tip,
 )
+from polytope_feature.datacube.tensor_index_tree import TensorIndexTree
 from test_encoder_labels import tagged
 from test_encoder_no_data_points import make_null_point
 from test_multipointseries import _step_tree
@@ -115,7 +116,7 @@ def test_multilevel_mapping_and_decoder():
     assert ds["T"].values.tolist() == [[[3.0, 4.0], [1.0, 2.0], [1.0, 2.0]]]
 
 
-@pytest.mark.parametrize("feature", ["timeseries", "position", "polygon"])
+@pytest.mark.parametrize("feature", ["timeseries", "position"])
 def test_bulk_per_point_tags_not_node_union(feature):
     from polytope_feature.datacube.tensor_index_tree import BulkMergedTensorIndexNode
 
@@ -139,7 +140,11 @@ def test_bulk_per_point_tags_not_node_union(feature):
         assert [c["ranges"]["2t"]["values"] for c in cj["coverages"]] == [[2.0], [1.0], [1.0]]
 
 
-@pytest.mark.parametrize("feature", ["timeseries", "position", "polygon"])
+@pytest.mark.skipif(
+    not hasattr(TensorIndexTree, "set_point_tags"),
+    reason="per-value tag tables on compressed leaves need a newer polytope than 2.1.21",
+)
+@pytest.mark.parametrize("feature", ["timeseries", "position"])
 def test_compressed_longitude_per_value_tags(feature):
     from conftest import node
 
@@ -156,12 +161,9 @@ def test_compressed_longitude_per_value_tags(feature):
         assert cov["mars:pointCompositeIndices"] == [1, 0]
         assert cov["mars:pointLabels"] == ["East", "West"]
         assert cov["ranges"]["2t"]["values"] == [1.0, 2.0, 10.0, 20.0]
-    elif feature == "position":
+    else:
         assert [c["mars:metadata"]["label"] for c in cj["coverages"]] == ["East", "West"]
         assert [c["ranges"]["2t"]["values"] for c in cj["coverages"]] == [[2.0, 20.0], [1.0, 10.0]]
-    else:
-        assert [c["mars:metadata"]["label"] for c in cj["coverages"]] == ["East", "East", "West", "West"]
-        assert [c["ranges"]["2t"]["values"] for c in cj["coverages"]] == [[2.0], [20.0], [1.0], [10.0]]
 
 
 @pytest.mark.parametrize("kind", ["timeseries", "multipointseries"])

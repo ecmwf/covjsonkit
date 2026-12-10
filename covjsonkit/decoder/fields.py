@@ -5,8 +5,8 @@
 
 * ``fields``: earthkit "list-of-dicts" fields, one per (parameter, valid time, level, member[, run]).
   Every field carries ALL point slots as its geography and ``NaN`` where it has no value.
-* ``slots``: the ordered point-slot table (``latitude``, ``longitude``, ``label``, ``area_id``,
-  ``occurrence``) that every field's geography is made of.
+* ``slots``: the ordered point-slot table (``latitude``, ``longitude``, ``label``, ``occurrence``)
+  that every field's geography is made of.
 
 Rules (see ``.ecmwf-multi-agents/plans/xarray-refactor.md``):
 
@@ -85,10 +85,10 @@ class FieldSet:
             ``fields``; ``None`` when the base is unknown. It is the EFFECTIVE step: it includes any
             anoffset shift (so it can be negative) and may differ from the MARS ``step``.
         slots: ``pandas.DataFrame``, one row per slot in field order, columns ``latitude``, ``longitude``
-            (float64), ``label`` (``mars:metadata.label`` of the coverage, else ``None``), ``area_id``
-            (area features only: the label if any, else the position of the area's point set among the
-            distinct sets in first-seen order; ``None`` for point features) and ``occurrence`` (int, 0
-            for the first of identical horizontal points within a level).
+            (float64), ``label`` (``mars:metadata.label`` of the coverage, else ``None``) and
+            ``occurrence`` (int, 0 for the first of identical horizontal points within a level). Area
+            features (MultiPoint) have an internal area identity too (see ``_register_slots``) that keeps
+            separate areas apart, but it is not part of the table.
         time_fallback: ``True`` when valid times collide between runs with known, different bases (they list
             the same cells): ``valid_time`` cannot be a Dataset dimension, only ``forecast_reference_time`` +
             ``step`` can.
@@ -124,10 +124,6 @@ class FieldSet:
     @property
     def has_labels(self) -> bool:
         return bool(self.slots["label"].notna().any())
-
-    @property
-    def has_areas(self) -> bool:
-        return bool(self.slots["area_id"].notna().any())
 
 
 @dataclass
@@ -383,8 +379,16 @@ def _expand_request_mapping(coverage, cov, h_of_entry, entry_levels):
 
 
 def _register_slots(coverages):
-    """Assign every coverage's horizontal points to the shared point-slot table."""
-    slots = {"latitude": [], "longitude": [], "label": [], "area_id": [], "occurrence": []}
+    """Assign every coverage's horizontal points to the shared point-slot table.
+
+    Identity convention (points and areas): a coverage's identity is its ``label`` when it has one, else its
+    horizontal points plus their *occurrence* among identical coverages at the same member, run, valid
+    times and levels. Which parameters a coverage carries, and their order, never matter. So identical
+    unlabelled coverages at the same member/run/time/level are separate occurrences (separate slots, values
+    kept) even when their parameter sets are disjoint; a producer that splits one identity across several
+    coverages (for example one coverage per parameter) must give them the same label so they share a slot.
+    """
+    slots = {"latitude": [], "longitude": [], "label": [], "occurrence": []}
     index = {}
     area_sets = {}
     occurrences = {}
@@ -398,24 +402,27 @@ def _register_slots(coverages):
     for cov in coverages:
         label = cov.metadata.get("label")
         is_area = cov.domain_type in _AREA_DOMAIN_TYPES
-        area_id = None
-        # Match the legacy per-request occurrence convention across member/run/level fields.
+        area_key = None
+        # Match the legacy per-request occurrence convention across member/run/level fields. The context
+        # never includes which parameters a coverage has (or their order): a coverage lacking a range is
+        # still the same request as one that has it.
         context = (
-            tuple(cov.values),
             cov.metadata.get("number"),
             _base_time(cov.metadata),
             tuple(cov.valid_times),
             tuple(cov.levels),
         )
         if is_area:
+            # Internal area identity (never exposed): separate areas must not share slots, even when they
+            # overlap or list identical points, while the same area read from several members, runs or
+            # levels must. A label names the area; without one, the area is its point set plus the
+            # occurrence of that set within this member/run/level.
             if label is not None:
-                area_id = label
                 area_key = ("label", label)
             else:
                 point_set = tuple(cov.horizontal)
                 area_occurrence = occurrence(context, ("area", point_set))
-                area_id = area_sets.setdefault((point_set, area_occurrence), len(area_sets))
-                area_key = ("set", area_id)
+                area_key = ("set", area_sets.setdefault((point_set, area_occurrence), len(area_sets)))
         cov_slots = []
         for h, (lat, lon, occ) in enumerate(cov.horizontal):
             point_label = cov.point_labels[h] if cov.point_labels is not None else label
@@ -428,11 +435,10 @@ def _register_slots(coverages):
                 slots["latitude"].append(lat)
                 slots["longitude"].append(lon)
                 slots["label"].append(point_label)
-                slots["area_id"].append(area_id)
                 slots["occurrence"].append(occ)
             elif is_area and (slots["latitude"][slot], slots["longitude"][slot]) != (lat, lon):
                 raise ValueError(
-                    f"Area {area_id!r} has different points in different coverages "
+                    f"Area {area_key[1]!r} has different points in different coverages "
                     f"(point {h}: {(lat, lon)} vs {(slots['latitude'][slot], slots['longitude'][slot])}); "
                     + _LEGACY_HINT
                 )
@@ -444,7 +450,6 @@ def _register_slots(coverages):
             "latitude": np.array(slots["latitude"], dtype=float),
             "longitude": np.array(slots["longitude"], dtype=float),
             "label": pd.Series(slots["label"], dtype=object),
-            "area_id": pd.Series(slots["area_id"], dtype=object),
             "occurrence": np.array(slots["occurrence"], dtype=np.int64),
         }
     )

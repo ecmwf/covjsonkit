@@ -25,8 +25,8 @@ import json
 from pathlib import Path
 
 import pytest
-
 import xarray as xr
+
 from covjsonkit.api import Covjsonkit
 
 DATA_DIR = Path(__file__).parent / "data" / "legacy_xarray"
@@ -53,7 +53,6 @@ CASE_NAMES = [
     "mps_request_mapping_levels",
     "position_labels",
     "verticalprofile_labels",
-    "polygon_labels",
 ]
 
 

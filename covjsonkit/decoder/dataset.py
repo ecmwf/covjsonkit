@@ -13,7 +13,7 @@ Layout (see ``docs/xarray_refactor_design.md`` §1):
   ``type`` pf/cf): a dimension for several members, a scalar coordinate for one; none for non-ensemble data
   (the encoders write ``number: 0`` on oper/an data). ``levelist`` likewise: none for surface data, a scalar
   coordinate for one level, a dimension for several;
-* space: a ``points`` dimension with ``latitude``/``longitude`` (+ ``label``, ``area_id``) coordinates, or
+* space: a ``points`` dimension with ``latitude``/``longitude`` (+ ``label``) coordinates, or
   ``latitude``/``longitude`` index dimensions for a grid;
 * dimension order: time dims, ``number``, ``levelist``, then ``points`` or ``latitude``/``longitude``;
 * ``NaN`` for every combination without data; every axis sorted ascending, ``points`` in slot order.
@@ -23,8 +23,8 @@ from __future__ import annotations
 
 import numpy as np
 import pandas as pd
-
 import xarray as xr
+
 from covjsonkit.decoder.fields import FieldSet
 
 __all__ = ["build_dataset"]
@@ -134,7 +134,7 @@ def _check_uniform(fields, key, what):
 
 
 def _point_coords(slots):
-    """Coordinates over ``points``: latitude, longitude and, when present, label and area_id."""
+    """Coordinates over ``points``: latitude, longitude and, when present, label."""
     coords = {
         "latitude": (
             "points",
@@ -155,15 +155,6 @@ def _point_coords(slots):
             # Integer identifiers and strings such as 0 / "0" must stay distinguishable.
             labels = np.array(labels, dtype=object)
         coords["label"] = ("points", labels, {"long_name": "label"})
-    if slots["area_id"].notna().any():
-        ids = list(slots["area_id"])
-        if all(isinstance(v, (int, np.integer)) for v in ids if not pd.isna(v)):
-            area = np.array([-1 if pd.isna(v) else int(v) for v in ids], dtype=np.int64)
-        elif all(isinstance(v, str) or pd.isna(v) for v in ids):
-            area = np.array(["" if pd.isna(v) else v for v in ids], dtype=str)
-        else:
-            area = np.array(ids, dtype=object)
-        coords["area_id"] = ("points", area, {"long_name": "area id"})
     return coords
 
 
