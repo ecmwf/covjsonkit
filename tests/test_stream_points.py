@@ -63,7 +63,7 @@ def test_mps_point_major_levels_sorted_unique_and_typed_mapping(levels):
         if levels
         else [[20.0, 40.0], [10.0, 50.0]]
     )
-    assert cov["mars:pointCompositeIndices"] == ([[2, 3], [0, 1], [2, 3]] if levels else [1, 0, 1])
+    assert cov["mars:pointCompositeIndices"] == [1, 0, 1]
     assert cov["mars:pointLabels"] == ["north", None, 7]
     assert cov["ranges"]["p"]["values"] == ([None, None, 10.0, 11.0] * 2 if levels else [None, 10.0] * 2)
     assert cov["ranges"]["p"]["shape"] == [2, 4 if levels else 2]
@@ -146,6 +146,10 @@ def test_partial_levels_share_one_series_and_keep_null_cells():
     cov = doc["coverages"][0]
     assert cov["ranges"]["p"]["shape"] == [2, 4]
     assert cov["ranges"]["p"]["values"] == [None, None, 10.0, 11.0, None, None, 10.0, None]
+    assert cov["mars:pointCompositeIndices"] == [1, 0, 1]
+    composite = cov["domain"]["axes"]["composite"]["values"]
+    for point_index in cov["mars:pointCompositeIndices"]:
+        assert [composite[point_index * 2 + level][2] for level in range(2)] == [500, 850]
 
 
 def test_raw_run_identity_is_independent_of_equal_display_metadata():

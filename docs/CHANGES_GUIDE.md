@@ -1,7 +1,8 @@
 # Changes in polytope-mars and covjsonkit
 
-Status: **10 December 2026**. This guide describes covjsonkit `develop` (including
-the merged PRs #153–#156 and #162) and polytope-mars `develop` with its open PR #130.
+Status: **10 December 2026**. covjsonkit PRs #153–#157 and #162 and polytope-mars
+#130 were merged to `develop` on 10 December. This guide also includes the approved
+single-integer point mapping update (§4).
 **Merged to develop does not mean released or deployed.** No new covjsonkit version has
 been released with these changes (`develop` still reports 0.2.28; polytope-mars `develop`
 expects covjsonkit ≥ 0.2.29). Check the table before relying on a feature in a
@@ -29,7 +30,7 @@ references stay valid. Sections 6 and 10 are **not part of this release** (see
 | 5 | Bounding boxes | [polytope-mars #108](https://github.com/ecmwf/polytope-mars/pull/108) | merged to develop |
 | 7 | Inclusive step-range end | [polytope-mars #102](https://github.com/ecmwf/polytope-mars/pull/102) | merged and released |
 | 8 | Streaming encoder, spec and legacy layout | covjsonkit #140, #162; polytope-mars [#118](https://github.com/ecmwf/polytope-mars/pull/118), [#123](https://github.com/ecmwf/polytope-mars/pull/123), [#126](https://github.com/ecmwf/polytope-mars/pull/126) | merged to develop |
-| 8 | Layout selection in polytope-mars (`encoders.covjson.layout`, request key `layout`) | polytope-mars #130 | **open** |
+| 8 | Layout selection in polytope-mars (`encoders.covjson.layout`, request key `layout`) | polytope-mars #130 | merged to develop |
 | 9 | Canonical xarray and FieldList APIs | covjsonkit #156, superseding #148 | merged to develop |
 
 The names above identify GitHub PRs in `ecmwf/covjsonkit` or `ecmwf/polytope-mars`.
@@ -70,7 +71,6 @@ dates are separate decisions.
 
 | Open item | State |
 |---|---|
-| polytope-mars #130 (`encoders.covjson.layout`, request key `layout`) | open; until it lands polytope-mars `develop` streams the legacy layout |
 | covjsonkit release | no version published with the changes above |
 | `from_polytope_step` | the step walker supports only the compressed-date layout (all dates one axis, every spatial leaf shared by all of them) |
 | Grid, legacy decoder (`to_xarray(legacy=True)`) | takes the time steps from the first coverage, so the Grid encoder keeps every requested step (see "Encoder fixes"); the default decoder reads each coverage's own times |
@@ -235,19 +235,25 @@ MultiPointSeries stores each cell once, so identities go in a mapping. Its
  "mars:pointLabels": ["reading", "bonn-south", "bonn-north"]}
 ```
 
-Indices are zero-based positions in `domain.axes.composite.values`, one entry per
-requested point, in request order (here two requests share cell 0). With z, each entry
-lists **all** that point's level positions in composite order:
+Each entry is one zero-based **horizontal location index**, in request order (here
+two requests share location 0), whether or not the composite includes z. Without z
+it is exactly the position in `domain.axes.composite.values`, unchanged.
 
-```json
-{"mars:pointCompositeIndices": [[2, 3], [0, 1], [0, 1]],
- "mars:pointLabels": ["reading", "bonn-south", "bonn-north"]}
+With z, the mapping is still `[1, 0, 0]`. All locations have the same ordered levels,
+consecutive within each location (point-major). Recover a composite entry using:
+
+```python
+composite_index = point_index * n_levels + level_position
 ```
+
+`level_position` is zero-based in the z-value order of the first location's composite
+entries; there is no separate z axis in MultiPointSeries. Null values do not remove
+entries or change this order. For two levels, horizontal index 1 selects composite
+entries 2 and 3.
 
 Indexed requests without labels still get indices; `mars:pointLabels` is omitted.
 Trees without tags get neither member. A point without data stays in the composite with
-null ranges. The mapping shape is provisionally accepted for integration and is not a
-finalized public schema.
+null ranges. This single-integer mapping was approved by Adam Warde.
 
 **Reading labels in Python.** The default decoder (#156) returns one Dataset with a
 `label` coordinate on request-order `points`:
@@ -368,8 +374,8 @@ are not fixed by the bounding-box rules.
 
 ## 8. Streaming and layout selection
 
-**Where/state:** the streaming engine is merged: covjsonkit #140 and #162,
-polytope-mars #118, #123, #126. **Layout selection in polytope-mars is open (#130).**
+**Where/state:** the streaming engine and layout selection are merged to develop:
+covjsonkit #140 and #162; polytope-mars #118, #123, #126 and #130.
 
 `covjsonkit.stream.CovjsonStreamEncoder` writes a CoverageJSON document in pieces from a
 block stream, so large requests are not built as one Python object. It supports both
@@ -393,8 +399,8 @@ In the spec layout:
 - Missing values (NaN) are written as `null`, and the behaviour of the encoder fixes in the
   section above applies.
 
-**Layout selection in polytope-mars (coming with #130, not on polytope-mars `develop`
-yet).** A server option and a per-request key:
+**Layout selection in polytope-mars (#130, merged to develop).** A server option and
+a per-request key:
 
 ```yaml
 encoders:
@@ -409,10 +415,9 @@ encoders:
 `layout` in the feature dictionary is `"spec"` or `"legacy"`; when omitted the server
 default applies. **Legacy is the default** and is the old 0.2.26 output. It preserves
 the existing streaming layout for migration; it does not restore old request validation.
-Until #130 lands polytope-mars `develop` streams the legacy layout. The server layout
-setting is separate from the Python decoder's `legacy` flag (§9). **Tensogram output is
-unaffected** by the layout. Request-side rules (bounding-box validation, label
-rejection) apply whichever output format is selected.
+The server layout setting is separate from the Python decoder's `legacy` flag (§9).
+**Tensogram output is unaffected** by the layout. Request-side rules (bounding-box
+validation, label rejection) apply whichever output format is selected.
 
 **Memory.** Streaming bounds the array text of the streamed area domains to fragments of
 at most `max_fragment_bytes` (8 MiB by default); covjsonkit's `tests/test_stream_memory.py`

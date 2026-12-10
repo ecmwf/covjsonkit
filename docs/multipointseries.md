@@ -69,13 +69,15 @@ null alone.
 The streaming encoder (`covjsonkit.stream`) writes the same point MultiPointSeries in
 the spec layout; see §8 of the change guide.
 
-## Request identity / labels — pending owner review
+## Request identity / labels
 
 The composite is grid-sorted, not request-sorted. #154 adds coverage-level
 `mars:pointCompositeIndices` in request order and optional `mars:pointLabels`.
-Surface entries are scalar indices; z entries list all that point's level indices.
-This mapping is provisionally accepted for integration, **pending owner review**; it is
-not a finalized public schema.
+Each entry is a single horizontal location index, with or without z. With levels,
+`composite_index = point_index * n_levels + level_position` (zero-based), using
+the first location's composite z-value order, shared by all locations.
+Null-valued cells remain in this point-major cross product. Without z, the index
+is the composite entry position, unchanged.
 See [LABELS_INTERFACE.md](LABELS_INTERFACE.md) for exact examples and omission rules.
 
 ## Decoding
