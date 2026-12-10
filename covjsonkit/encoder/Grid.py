@@ -42,6 +42,7 @@ class Grid(Encoder):
         coverage["domain"]["axes"] = axes
 
     def add_range(self, coverage, values, include_z=False):
+        values = self._present_values(values)
         axis_names = ["t", "z", "y", "x"] if include_z else ["t", "y", "x"]
         for parameter in values.keys():
             param = self.convert_param_id_to_param(parameter)
@@ -139,7 +140,7 @@ class Grid(Encoder):
                     self.add_coverage(mars_metadata, coords, dv_dict, include_z)
 
         # Return the generated CoverageJSON
-        return self.covjson
+        return self._finalize_collection()
 
     def from_polytope(self, result, date_key: str = "date") -> dict:
         """Encode a polytope ``TensorIndexTree`` result into a Grid CoverageJSON collection."""
@@ -182,8 +183,8 @@ class Grid(Encoder):
                                 # Concatenate arrays
                                 combined_dict[date][num][para][s] += range_dict[key]
 
-        if fields["param"] == 0:
-            raise ValueError("No data was returned.")
+        if fields["param"] == 0 or not fields["dates"]:
+            return self._finalize_collection()
         for para in fields["param"]:
             self.add_parameter(para)
 
@@ -247,7 +248,7 @@ class Grid(Encoder):
                     mm["Forecast date"] = date
                 self.add_coverage(mm, coordinates[date], val_dict, include_z)
 
-        return self.covjson
+        return self._finalize_collection()
 
     def from_polytope_reforecast(self, result) -> dict:
         """Encode reforecast/reanalysis data into a Grid collection.
@@ -292,7 +293,7 @@ class Grid(Encoder):
                                 val_dict[para].append(values.get(para))
             self.add_coverage(dict(cov["meta"]), coords, val_dict, include_z)
 
-        return self.covjson
+        return self._finalize_collection()
 
     def from_polytope_month(self, result):
         coords = {}
@@ -321,8 +322,8 @@ class Grid(Encoder):
         include_z = fields["has_level_axis"]
         self._set_references(include_z)
 
-        if fields["param"] == 0:
-            raise ValueError("No data was returned.")
+        if fields["param"] == 0 or not fields["dates"]:
+            return self._finalize_collection()
         for para in fields["param"]:
             self.add_parameter(para)
 
@@ -385,4 +386,4 @@ class Grid(Encoder):
         logging.debug("Coverage creation: %s", end)
         logging.debug("Coverage creation takes: %s", end - start)
 
-        return self.covjson
+        return self._finalize_collection()

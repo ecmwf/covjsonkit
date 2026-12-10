@@ -1,9 +1,10 @@
 # Xarray decoder design and API
 
-Status: 4 December 2026. Based on the design published in
+Status: 10 December 2026. Based on the design published in
 [covjsonkit #148](https://github.com/ecmwf/covjsonkit/pull/148), now integrated and
-superseded by **[#156](https://github.com/ecmwf/covjsonkit/pull/156), open**.
-#156 is stacked on #154. These APIs are not yet the released/develop default.
+superseded by **[#156](https://github.com/ecmwf/covjsonkit/pull/156), merged to
+develop**. #156 builds on #154 (merged to develop). These APIs are the develop default
+but are not yet in a covjsonkit release.
 See [CHANGES_GUIDE.md](CHANGES_GUIDE.md), §9, for the user-facing migration summary.
 
 ## Public API
@@ -82,8 +83,12 @@ mapping is implemented but **pending owner review**; its provisionally accepted
 shape is in [LABELS_INTERFACE.md](LABELS_INTERFACE.md).
 
 PointSeries/position/profile coverage labels become a label coordinate on points.
-MultiPoint polygons add area_id (label, otherwise ordinal), retaining overlap
-duplicates. Unlabelled repeated point/profile or identical polygon requests use
+Area features (MultiPoint) carry no labels and **no public `area_id`**; the decoder
+keeps overlapping and identical areas apart with an internal identity (the label if a
+coverage has one, else its point set plus the occurrence of that set within the same
+member, run, valid time and levels), retaining overlap duplicates. This identity does
+not depend on which parameter ranges a coverage carries. Unlabelled repeated
+point/profile or identical area coverages use
 the old nth-occurrence convention: their JSON cannot distinguish requests from
 malformed repeated coverages. This boundary with genuine-collision detection
 remains a review question. MPS without a mapping does not invent request identities.
@@ -112,7 +117,7 @@ different switches. Their release/retirement policies must be confirmed separate
   to_fieldlist preserves the type. Level values themselves are not lost.
 - Mixed fields with/without ensemble or vertical information may require
   legacy=True; incompatible combinations raise rather than silently merge.
-- Area MPS currently has no inferred area_id; final area identity is part of the
-  in-progress §10 integration. MultiPoint polygon area_id is supported.
+- Absent ranges (omitted by the encoder, #155) and points without data decode as NaN,
+  including when the first coverage lacks a parameter.
 - The old standalone Coverage with domainType only at the top level can be
   wrapped as Grid; that pre-existing issue is not fixed by this refactor.

@@ -1,6 +1,6 @@
 import xarray as xr
 
-from .decoder import Decoder
+from .decoder import Decoder, nulls_as_nan
 
 
 class Wkt(Decoder):
@@ -42,7 +42,7 @@ class Wkt(Decoder):
         for parameter in self.parameters:
             values[parameter] = []
             for range in self.ranges:
-                values[parameter].append(range[parameter]["values"])
+                values[parameter].append(self.range_values(range, parameter))
             # values[parameter] = [
             #    value for sublist in values[parameter] for value in sublist
             # ]
@@ -90,7 +90,8 @@ class Wkt(Decoder):
         geojson = {"type": "FeatureCollection", "features": features}
         return geojson
 
-    def to_xarray(self):
+    @nulls_as_nan
+    def _to_xarray_legacy(self):
         """Convert a MultiPoint CoverageCollection to an xarray Dataset.
 
         Each coverage corresponds to one time step. The resulting Dataset has

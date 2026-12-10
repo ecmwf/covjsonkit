@@ -250,7 +250,7 @@ class TestDecoder:
         with open(path, "r") as f:
             covjson = json.load(f)
         decoder = Covjsonkit().decode(covjson)
-        ds = decoder.to_xarray()
+        ds = decoder.to_xarray(legacy=True)
 
         # Param 't' should be in data_vars (no collision with 'time' dim)
         assert "t" in ds.data_vars, f"Expected 't' in data_vars, got {list(ds.data_vars)}"

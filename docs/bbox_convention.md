@@ -1,6 +1,6 @@
 # Bounding-box conventions
 
-Status: 4 December 2026. **polytope-mars #108 is merged to develop.** This document
+Status: 10 December 2026. **polytope-mars #108 is merged to develop.** This document
 replaces the earlier signed-longitude-only proposal. The actual request interface
 accepts wrapped longitudes and meridian crossings; it does **not** reject every
 west > east input. See [CHANGES_GUIDE.md](CHANGES_GUIDE.md), §§5 and migration notes.

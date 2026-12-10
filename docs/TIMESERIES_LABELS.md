@@ -1,10 +1,10 @@
 # Timeseries labels and duplicate points
 
-Status: 4 December 2026. polytope-mars #105 is merged; covjsonkit #154 and
-polytope-mars #125 are open. Timeseries MultiPointSeries (#132) is merged to
-covjsonkit develop. This replaces the old exploratory notes: repeated user labels
-are **not** accepted, and MPS now has an implemented mapping in #154, pending owner
-review. See [LABELS_GUIDE.md](LABELS_GUIDE.md) for the request interface.
+Status: 10 December 2026. polytope-mars #105 and #125, and covjsonkit #132, #154,
+#155 and #156 are merged to develop. This replaces the old
+exploratory notes: repeated user labels are **not** accepted, and MPS has an implemented
+mapping (#154), pending owner review. Labels exist for point features only. See
+[LABELS_GUIDE.md](LABELS_GUIDE.md) for the request interface.
 
 ## One identity per request
 
@@ -51,7 +51,7 @@ integration. No alternate mapping or sentinel is defined by this document.
   composite remains latitude/longitude sorted; its mapping restores request order.
 - A known selected cell without values stays with null ranges when other cells
   have data. Its label and mapping are not shifted to another cell.
-- covjsonkit #155 (open) handles wholly absent fields/instants/parameters and an
+- covjsonkit #155 handles wholly absent fields/instants/parameters and an
   entirely absent result separately, including empty collections.
 - PointSeries/position/profile duplicate requests have separate coverages as
   required by their normal field splits. MPS duplicates have separate mapping
@@ -60,20 +60,22 @@ integration. No alternate mapping or sentinel is defined by this document.
 ## Tags must stay aligned with values
 
 Consumers read per-point tags from bulk or compressed-longitude nodes via
-`tags_of_point(i)` when available. A node's union of tags is not a per-value map.
+`tags_of_point(i)` when available (polytope-python 2.1.21 bulk nodes expose a
+`point_tags` list instead, which covjsonkit reads as a fallback). A node's union of
+tags is not a per-value map.
 Old node-only compressed leaves can be ambiguous; no decoder can recover request
 identity once an upstream producer has lost it. Latitude-node tags must not be
 used as if they belonged to every longitude in the row.
 
 ## Decoding and tests
 
-#156 (open) expands MPS mappings into canonical request-order points and optional
+#156 expands MPS mappings into canonical request-order points and optional
 labels shared across times, members and levels. `legacy=True` preserves #154's
 old decoder output, including mapped MPS expansion. FieldLists do not retain
 per-point labels. See [xarray_refactor_design.md](xarray_refactor_design.md).
 
-polytope-mars #125 tests real in-memory slicing, duplicates, null cells, order,
-polygon overlap and MPS member/run/level behavior. Its capability probe skips
+polytope-mars #125 tests real in-memory slicing, duplicates, null cells, order
+and MPS member/run/level behavior for point features. Its capability probe skips
 output assertions with an encoder that does not read tags; setting
 `POLYTOPE_MARS_REQUIRE_LABEL_OUTPUT=1` makes absent support an error instead.
 These tests are not a real-FDB or performance claim.

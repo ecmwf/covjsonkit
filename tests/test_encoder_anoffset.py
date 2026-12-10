@@ -98,7 +98,7 @@ def test_verticalprofile_anoffset_shifts_valid_time_and_round_trips():
     assert cov["mars:metadata"]["anoffset"] == 30
 
     # The decoder rebuilds date + step - anoffset to place each coverage.
-    ds = Covjsonkit().decode(covjson).to_xarray()
+    ds = Covjsonkit().decode(covjson).to_xarray(legacy=True)
     assert ds["t"].values.ravel().tolist() == [1.0, 2.0]
 
 

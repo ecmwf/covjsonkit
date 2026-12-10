@@ -1,141 +1,243 @@
 # Changes in polytope-mars and covjsonkit
 
-Status: **4 December 2026**. This guide describes `develop` and work still under
-review. **Merged to develop does not mean released or deployed.** Check the table
-before relying on a feature in a package or service.
+Status: **10 December 2026**. This guide describes covjsonkit `develop` (including
+the merged PRs #153–#156 and #162) and polytope-mars `develop` with its open PR #130.
+**Merged to develop does not mean released or deployed.** No new covjsonkit version has
+been released with these changes (`develop` still reports 0.2.28; polytope-mars `develop`
+expects covjsonkit ≥ 0.2.29). Check the table before relying on a feature in a
+package or service.
+
+Companion documents: [LABELS_GUIDE.md](LABELS_GUIDE.md) (labels, for users),
+[LABELS_INTERFACE.md](LABELS_INTERFACE.md) (labels, for producers),
+[multipointseries.md](multipointseries.md), [multipointseries-labels.md](multipointseries-labels.md),
+[xarray_refactor_design.md](xarray_refactor_design.md),
+[bbox_convention.md](bbox_convention.md), [TIMESERIES_LABELS.md](TIMESERIES_LABELS.md).
 
 ## Availability
+
+Section numbers are kept from the earlier version of this guide so that existing
+references stay valid. Sections 6 and 10 are **not part of this release** (see
+[Not included](#not-included)).
 
 | Section | Change | Where | State |
 |---|---|---|---|
 | 1 | CoverageJSON spec layout | covjsonkit #135, #137 | merged to develop |
-| 2 | Valid time and anoffset | covjsonkit #133; hindcast split #153 | #133 merged; #153 open |
-| 3 | MultiPointSeries timeseries | covjsonkit #132 | merged to develop, 4 Dec |
-| 4 | Labels and requested-point identity | [polytope-mars #105](https://github.com/ecmwf/polytope-mars/pull/105); covjsonkit #154; [polytope-mars tests #125](https://github.com/ecmwf/polytope-mars/pull/125) | request side merged; encoder and tests open |
+| 2 | Valid time, anoffset; hindcast Forecast date | covjsonkit #133, #153 | merged to develop |
+| 3 | MultiPointSeries for timeseries | covjsonkit #132 | merged to develop |
+| 4 | Labels (point features) and requested-point identity | [polytope-mars #105](https://github.com/ecmwf/polytope-mars/pull/105), [#125](https://github.com/ecmwf/polytope-mars/pull/125); covjsonkit #154 | merged to develop |
+| 1–4 | Shared encoder fixes (nulls, absent fields, later-date points) | covjsonkit #155 | merged to develop |
 | 5 | Bounding boxes | [polytope-mars #108](https://github.com/ecmwf/polytope-mars/pull/108) | merged to develop |
-| 6 | Polygon holes and validation | [polytope-mars #124](https://github.com/ecmwf/polytope-mars/pull/124) | open |
 | 7 | Inclusive step-range end | [polytope-mars #102](https://github.com/ecmwf/polytope-mars/pull/102) | merged and released |
-| 8 | Streaming and layout selection | covjsonkit #140; polytope-mars [#118](https://github.com/ecmwf/polytope-mars/pull/118), [#123](https://github.com/ecmwf/polytope-mars/pull/123), [#126](https://github.com/ecmwf/polytope-mars/pull/126) | engine merged; #126 tags open; spec/layout option in progress |
-| 9 | Canonical xarray and FieldList APIs | covjsonkit #156, superseding #148 | open; stacked on #154 |
-| 10 | Area MultiPointSeries | integration in progress; earlier covjsonkit #149 / [polytope-mars #122](https://github.com/ecmwf/polytope-mars/pull/122) experiments | not merged |
-| 1–4 | Shared encoder correctness fixes | covjsonkit #155 | open; stacked on #154 |
+| 8 | Streaming encoder, spec and legacy layout | covjsonkit #140, #162; polytope-mars [#118](https://github.com/ecmwf/polytope-mars/pull/118), [#123](https://github.com/ecmwf/polytope-mars/pull/123), [#126](https://github.com/ecmwf/polytope-mars/pull/126) | merged to develop |
+| 8 | Layout selection in polytope-mars (`encoders.covjson.layout`, request key `layout`) | polytope-mars #130 | **open** |
+| 9 | Canonical xarray and FieldList APIs | covjsonkit #156, superseding #148 | merged to develop |
 
-The repository names above identify GitHub PRs in `ecmwf/covjsonkit` or
-`ecmwf/polytope-mars`. Superseded PRs remain historical references, not extra merge
-prerequisites. In particular, #154 supersedes covjsonkit #121.
+The names above identify GitHub PRs in `ecmwf/covjsonkit` or `ecmwf/polytope-mars`.
+Superseded PRs remain historical references, not extra prerequisites. #154 supersedes
+covjsonkit #121; #156 supersedes #148.
 
-## Merge order and rollout
+### Not included
 
-1. **covjsonkit #132 is merged.** Next: **#153 → #154**.
-2. **#155 and #156 follow #154.** #155 supplies the corrected non-streaming encoder
-   reference; #156 supplies the new decoder. They are separate branches stacked on
-   #154, not evidence that either one already includes the other.
-3. polytope-mars **#124** (polygon requests) and **#125** (label-output tests) target
-   develop. #125's label-output checks need covjsonkit #132/#153/#154 and also work
-   with #156; tests skip when the installed encoder lacks label support.
-4. Streaming spec alignment and area MultiPointSeries integrate against those
-   foundations. The old #149/#122 experiments are not the merge-ready final stack.
+Polygon holes and ring validation ("section 6", polytope-mars #124), polygon/area
+labels, and MultiPointSeries for area features ("section 10", covjsonkit #159) are
+**not planned for this release**. Area features keep
+producing MultiPoint output, one coverage per run/step/member, without labels; a
+`labels` key on a polygon, bounding box, circle, frame, shapefile or trajectory
+request is rejected by polytope-mars.
+
+## Prerequisites
+
+- **Labels and request identities need per-point tags from polytope-python.** covjsonkit
+  reads `tags_of_point(i)` and `point_count` of bulk nodes (and per-value tag tables of
+  compressed longitude leaves), which polytope-python releases newer than 2.1.21 provide.
+  Polytope-python 2.1.21 bulk nodes expose `point_count` and `point_tags` but no
+  `tags_of_point`; covjsonkit reads `point_tags` as a fallback, so bulk-node tags still
+  work there. What 2.1.21 cannot give are the per-value tag tables of ordinary compressed
+  longitude leaves: those leaves keep the node-wide tags, which cannot say which requested
+  point a cell belongs to (see [LABELS_INTERFACE.md](LABELS_INTERFACE.md)). Trees without
+  any tags give cell-based output, as before. covjsonkit does not install polytope-python
+  for you (`polytope-python` is only in its `tests` extra).
+- **The polytope-mars streaming path needs polytope with ecmwf/polytope PR #565**
+  (`prepare`, `get_iter`, `prune(select=)`, `BulkMergedTensorIndexNode`). polytope-mars'
+  own documentation (`docs/user_guide/streaming.md`) names polytope-python ≥ 2.1.23 as
+  the first release with it, and covjsonkit ≥ 0.2.29, which is **not yet released**.
+  Until a covjsonkit release exists, install covjsonkit from `develop`.
+
+## Known issues and open items
 
 All integration PRs target **develop**. Releases, version numbers and deployment
 dates are separate decisions.
 
+| Open item | State |
+|---|---|
+| polytope-mars #130 (`encoders.covjson.layout`, request key `layout`) | open; until it lands polytope-mars `develop` streams the legacy layout |
+| covjsonkit release | no version published with the changes above |
+| `from_polytope_step` | the step walker supports only the compressed-date layout (all dates one axis, every spatial leaf shared by all of them) |
+| Grid, legacy decoder (`to_xarray(legacy=True)`) | takes the time steps from the first coverage, so the Grid encoder keeps every requested step (see "Encoder fixes"); the default decoder reads each coverage's own times |
+| Labels in streamed output | only in the spec layout; the legacy layout does not write them |
+| Unlabelled repeated requests in xarray | the nth-occurrence convention stays a review question (§9) |
+| Retention of `to_xarray(legacy=True)` | release-policy decision, not made yet |
+
 ## 1. CoverageJSON spec layout — breaking
 
-**Where/state:** covjsonkit #135/#137, merged to develop. Streaming spec-mode
-alignment is in progress (§8).
+**Where/state:** covjsonkit #135/#137, merged to develop. The non-streaming encoders
+(`from_polytope*`) always write the spec layout; the streaming encoder writes either
+layout (§8). The decoders in covjsonkit read both layouts, but a client that reads the
+JSON directly must be updated for the spec layout.
 
-| Old layout | Spec layout |
-|---|---|
-| latitude / longitude / levelist axes | x / y / z |
-| composite tuples [lat, lon(, level)] | [lon, lat(, level)], coordinates ["x","y"(,"z")] |
-| mixed grid-axis order | t, z when present, y, x |
-| one combined reference entry | separate CRS84 x/y, TemporalRS t, optional VerticalCRS z |
-| one-value 1-D range | shape [] and axisNames [] where the range is scalar |
-| mixed date strings | ISO 8601 UTC timestamps ending in Z |
+| | Before (legacy layout, 0.2.26) | After (spec layout) |
+|---|---|---|
+| Spatial axis names | `latitude`, `longitude`, `levelist` | `x` (longitude), `y` (latitude), `z` (level) |
+| Point list (`composite`) for areas | `[lat, lon]` or `[lat, lon, level]` | `[lon, lat]` or `[lon, lat, level]`, coordinates `["x","y"(,"z")]` |
+| Trajectory tuples | `[t, lat, lon(, level)]` | `[t, lon, lat(, level)]` |
+| Grid axes | mixed order | `t`, `z` when present, `y`, `x` |
+| Referencing | one combined entry | CRS84 for `["x","y"]`, TemporalRS for `["t"]`, VerticalCRS for `["z"]` |
+| Single-valued range | shape `[1]` | 0D array: `shape: []`, `axisNames: []` |
+| Timestamps | mixed formats | ISO 8601 UTC ending in `Z` |
 
-Trajectory tuples use `[t, lon, lat(, level)]`. MultiPointSeries ranges remain
-explicitly two-dimensional, including a 1 × 1 series.
+MultiPointSeries ranges remain explicitly two-dimensional, including a 1 × 1 series.
+
+**Before (PointSeries domain):**
+
+```json
+{"axes": {"latitude": {"values": [50.74]}, "longitude": {"values": [7.11]},
+          "levelist": {"values": [0]}, "t": {"values": ["2026-05-30T06:00:00"]}}}
+```
+
+**After:**
+
+```json
+{"axes": {"x": {"values": [7.11]}, "y": {"values": [50.74]},
+          "t": {"values": ["2026-05-30T06:00:00Z", "2026-05-30T12:00:00Z"]}}}
+```
 
 ## 2. Valid time, run time and anoffset
 
-**Where/state:** covjsonkit #133 merged; hindcast fix #153 open. Streaming alignment
-is still in progress.
+**Where/state:** covjsonkit #133 and #153, merged to develop.
 
-- Domain `t` is **valid time**, not the forecast reference time.
-- For classes `ce`, `ef`, `gf`, valid time is **reference + step − anoffset**.
-  The normalized offset is retained in `mars:metadata.anoffset`. Other classes
+- **Domain `t` is the valid time**: reference time + step, not the forecast reference
+  time.
+- **anoffset:** for classes `ce`, `ef`, `gf` the valid time is **reference + step −
+  anoffset**. The normalized offset is kept in `mars:metadata.anoffset`. Other classes
   are not shifted by this rule.
-- `mars:metadata["Forecast date"]` is the **run time**. Step-based coverages
-  spanning several dates omit it rather than report one arbitrary date.
-- #153 fixes non-EFAS hindcasts, for example `stream=enfh`, in
-  `from_polytope_reforecast`: Forecast date is **hdate + time**, and each run gets
-  its own coverage. EFAS/EFCL behavior is unchanged by that split. This is not a
-  claim that every service's non-CE hindcast route already uses that path.
+- **`mars:metadata["Forecast date"]` is the run time.** Step-based coverages
+  (Climate DT, `class=ng`) spanning several dates have no "Forecast date" at all, rather
+  than one arbitrary date.
+- **Hindcast "Forecast date" fix (#153, an output change).** For hindcasts that are
+  not EFAS (for example `stream=enfh`), "Forecast date" used to be the bare `hdate`,
+  while `hdate` and `time` are removed from the metadata, so the real run time was lost.
+  In `from_polytope_reforecast` it is now **hdate + time**, the rule the other
+  reforecast paths use, and **each run (hdate + time) is its own coverage**. EFAS/EFCL
+  output is unchanged. Clients that read "Forecast date" or count the coverages of a
+  non-EFAS hindcast see different values.
+- **Not changed:** the plain `from_polytope(..., date_key="hdate")` path still reports
+  the `hdate` as "Forecast date". This guide does not claim that every service's
+  non-CE hindcast route uses `from_polytope_reforecast`.
 
-**Missing data (#154/#155, open):** keep a requested cell with null values when
-other cells have data. #155 distinguishes such cells from an entirely absent
-field/instant/parameter, prunes wholly absent fields and unused parameters, and
-returns an empty collection when nothing is available. Bitmap-missing values
-are JSON `null`. Do not assume an absent field is a fabricated all-null field;
-area-series handling is described separately in §10.
+Missing data is described in [Encoder fixes shared by all features](#encoder-fixes-shared-by-all-features-155).
 
-## 3. MultiPointSeries timeseries — breaking
+## 3. MultiPointSeries for timeseries — breaking
 
-**Where/state:** covjsonkit #132 merged. Requested-point mappings and same-cell
-request counting arrive with #154 (§4). See [multipointseries.md](multipointseries.md).
+**Where/state:** covjsonkit #132 merged to develop. Requested-point mappings and
+same-cell request counting are in #154 (§4). See [multipointseries.md](multipointseries.md).
 
-| Request | Output |
-|---|---|
-| One requested point | PointSeries; existing per-level splitting retained |
-| Several selected spatial cells | One MultiPointSeries coverage per member/run |
-| Several requests on one cell, with #154 | MultiPointSeries with one unique cell plus a request mapping |
+| Request | Before | After |
+|---|---|---|
+| timeseries, 1 point | PointSeries, 1 coverage | unchanged (existing per-level splitting kept) |
+| timeseries, N cells | N PointSeries coverages per member/run | **1 MultiPointSeries** coverage per member/run |
+| several requests on one cell | merged into one result | one MultiPointSeries with a one-cell composite plus a request mapping (#154) |
 
-An API caller can force MPS even for one point:
+An API caller can force MultiPointSeries even for one point:
 
 ```python
 Covjsonkit().encode("CoverageCollection", domaintype="multipointseries")
 ```
 
-This is an **encoder option, not a request JSON key**. A MultiPointSeries has
-only `t` and `composite` axes. Points are sorted by **latitude, then longitude**;
-composite tuples are `[lon, lat]`. All levels are in the **same coverage**,
-point-major then level, as `[lon, lat, level]`. Ranges have
-`axisNames: ["t","composite"]`, shape `[n_times, n_points × n_levels]`
-(`n_levels = 1` without z). Values are time-major. Match request identities with
-the mapping below, not the sorted composite order.
+This is an **encoder option, not a request JSON key**. A MultiPointSeries coverage has
+only `t` and `composite` axes:
+
+```json
+{"domain": {"type": "Domain", "domainType": "MultiPointSeries", "axes": {
+  "t": {"values": ["2026-05-30T06:00:00Z", "2026-05-30T12:00:00Z"]},
+  "composite": {"dataType": "tuple", "coordinates": ["x", "y"],
+                "values": [[7.11, 50.74], [-0.98, 51.45]]}}}}
+```
+
+- **Range:** `axisNames ["t","composite"]`, shape `[n_times, n_points × n_levels]`
+  (`n_levels = 1` without z). Values are time-major.
+- **Levels** are in the **same** coverage, point-major then level, as
+  `[lon, lat, level]`. PointSeries keeps one coverage per level.
+- **Point order:** points are sorted by latitude, then longitude, **not** request
+  order. Use the request mapping of §4, not the composite order, to match request
+  identities.
+- **xarray:** `to_xarray()` gives one Dataset (§9). `to_xarray(legacy=True)`
+  gives dims `(t, points)`, or `(t, points, levelist)` with levels; several members
+  or runs give a list with one Dataset per coverage.
 
 ## 4. Labels and requested-point identity
 
-**Where/state:** polytope-mars #105 merged; covjsonkit #154 and polytope-mars #125
-open. **The MPS mapping is implemented in #154 and pending owner review.** Its
-placement/shape is provisionally accepted for integration, not a finalized public
-schema. See [LABELS_GUIDE.md](LABELS_GUIDE.md) and [LABELS_INTERFACE.md](LABELS_INTERFACE.md).
+**Where/state:** polytope-mars #105 (request validation and tags), covjsonkit #154
+(encoders, decoders) and polytope-mars #125 (tests) are merged to develop. The full
+user guide is [LABELS_GUIDE.md](LABELS_GUIDE.md); the producer interface is
+[LABELS_INTERFACE.md](LABELS_INTERFACE.md). Prerequisites: see above.
+
+**Old request (no labels):**
+
+```json
+{"feature": {"type": "timeseries", "points": [[50.74, 7.11], [51.45, -0.98]],
+             "time_axis": "step"}}
+```
+
+**New request (with labels):**
 
 ```json
 {"feature": {"type": "timeseries", "points": [[50.74, 7.11], [51.45, -0.98]],
              "labels": ["bonn", "reading"], "time_axis": "step"}}
 ```
 
-Labels are optional unique strings or integers (not booleans), one per point or
-polygon, in request order. Supported features: timeseries, position, verticalprofile
-and polygon. Unsupported features reject labels.
+Everything outside `feature` is unchanged. Labels are optional; without them the
+request and, apart from the table below, the output look as before.
 
-- PointSeries, position/profile and MultiPoint polygon coverages carry an optional
-  `mars:metadata.label`. Polygons produce separate coverages per polygon; overlap
-  cells belong to each polygon, with or without labels.
-- Duplicate requested points keep separate identities, even if they snap to one
-  cell. Missing cells retain null values. Point-result order is request order.
-- MPS stores each cell once. Its **coverage-level** extension members, beside
-  `mars:metadata`, `domain` and `ranges`, are:
+- **Rules:** one label per point, in the same order as `points`. Labels are unique
+  strings or whole numbers (including 0), not booleans, decimals, `null` or nested
+  values. Two requests may share a location if their labels differ.
+- **Output:** `mars:metadata.label` on a PointSeries, position or profile coverage; for
+  MultiPointSeries the coverage-level mapping below. The `label` key appears only when
+  labels were sent.
+- **Which features accept labels:**
+
+| Feature | Labels | Output type | Coverages |
+|---|---|---|---|
+| timeseries, 1 point | yes | PointSeries | 1 per member/run (per level) |
+| timeseries, N points | yes, one per point | MultiPointSeries plus request mapping | 1 per member/run |
+| position | yes, one per point | PointSeries | one per requested point |
+| verticalprofile | yes, one per point | VerticalProfile | one per requested point (per member/run/step) |
+| polygon, boundingbox, circle, frame, shapefile | **no, rejected** | MultiPoint | one per member/run/step |
+| trajectory | **no, rejected** | Trajectory | – |
+
+A `labels` key on a feature that does not accept labels raises `ValueError: labels are
+not supported for <type> features`. Duplicate requested points keep separate
+identities even if they snap to one cell.
+
+These changes apply to every point-feature request, labels or not (#154):
+
+| | Before | After |
+|---|---|---|
+| Two points in one grid cell | merged into one result | one result per requested point |
+| Point with no data | left out | kept with `null` values |
+| Result order (point features) | data-tree order | request order |
+
+MultiPointSeries stores each cell once, so identities go in a mapping. Its
+**coverage-level** extension members, beside `mars:metadata`, `domain` and `ranges`, are:
 
 ```json
 {"mars:pointCompositeIndices": [1, 0, 0],
  "mars:pointLabels": ["reading", "bonn-south", "bonn-north"]}
 ```
 
-Indices are zero-based positions in `domain.axes.composite.values`, one entry
-per requested point, in request order. With z, each entry lists **all** that
-point's level positions in composite order:
+Indices are zero-based positions in `domain.axes.composite.values`, one entry per
+requested point, in request order (here two requests share cell 0). With z, each entry
+lists **all** that point's level positions in composite order:
 
 ```json
 {"mars:pointCompositeIndices": [[2, 3], [0, 1], [0, 1]],
@@ -143,114 +245,220 @@ point's level positions in composite order:
 ```
 
 Indexed requests without labels still get indices; `mars:pointLabels` is omitted.
-Trees without tags get neither member. A missing value does not require a special
-mapping sentinel: its known cell remains in the composite with null ranges.
+Trees without tags get neither member. A point without data stays in the composite with
+null ranges. The mapping shape is provisionally accepted for integration and is not a
+finalized public schema.
 
-Both decoder layouts in #156 expand mappings into request-order `points`, including
-duplicates. Default xarray adds a label coordinate; legacy PointSeries datasets
-keep their own label attribute, while legacy mapped MPS has a label coordinate.
+**Reading labels in Python.** The default decoder (#156) returns one Dataset with a
+`label` coordinate on request-order `points`:
+
+```python
+ds = Covjsonkit().decode(covjson).to_xarray()
+for label, value in zip(ds.label.values, ds["dis06"].isel(step=0).values):
+    print(label, value)
+```
+
+Data variables are named by parameter short name (`dis06` for `param` 240023 here), not
+by parameter number; `list(ds.data_vars)` lists them. This selects the first `step` of a
+run with several steps. With one step, `step` is a scalar coordinate: drop
+`.isel(step=0)`. With `time_dims="valid_time"` select `.isel(valid_time=0)`.
+
+With `legacy=True` the result is one Dataset with a `label` coordinate on `points`, and
+each variable has shape `(t, points)`, so take a point's time series across the columns:
+
+```python
+ds = Covjsonkit().decode(covjson).to_xarray(legacy=True)
+for label, series in zip(ds.label.values, ds["dis06"].values.T):
+    print(label, series)
+```
+
+A single-point request is a PointSeries there: one Dataset whose label is
+`ds.attrs["label"]`.
+
+**Errors from polytope-mars:** `Number of labels (X) must match number of points (Y)`,
+`<feature> labels must be unique, duplicated: [...]`, `<feature> labels must be strings
+or integers`, `<feature> labels must be a list`, `labels are not supported for <type>
+features`. A tag/point count mismatch in covjsonkit raises `ValueError`.
+
+**Limitations.** Labels reach streamed CoverageJSON only with the spec layout (§8).
+External trees that lost their tags upstream cannot reconstruct identities. Labels do
+not survive into a FieldList.
+
+## Encoder fixes shared by all features (#155)
+
+**Where/state:** covjsonkit #155, merged to develop. The streaming encoder's behaviour
+is the reference; the non-streaming encoders now agree with it. User-visible changes:
+
+- **NaN is written as `null`.** Bitmap-missing values are JSON `null`, so output is valid
+  JSON.
+- **A point or cell without data is kept.** When other cells of the run have data, a
+  requested point keeps its place, label and mapping, with null values. Area output
+  (MultiPoint) keeps cells without data as `null`; before, such cells were dropped.
+- **Absent ranges are omitted.** A parameter with no data in a coverage (for point
+  features: in none of the coverages of the same run) has no range there, and `parameters` lists
+  only the parameters some coverage holds. The decoders
+  read an absent range as NaN, including when the first coverage lacks it. A field that is
+  present but bitmap-missing everywhere stays as a range of nulls: NaN is not absence.
+- **Absent instants are dropped** from `t` when no point has data at that time, and a run
+  or date with no data at all has no coverage. **Grid keeps every requested step** (as
+  null rows), because the legacy Grid decoder takes the time steps from the first coverage.
+- **Empty collections.** When nothing at all is available the result is a collection with
+  `"coverages": []` and `"parameters": {}`, not an error.
+- **Later-date points are kept.** A requested point that first appears at a later date,
+  hdate or month keeps its identity (null at the earlier ones). A timeseries becomes a
+  MultiPointSeries as soon as more than one point was requested over all dates.
+- **Values stay aligned.** MultiPointSeries runs that share a valid time are aligned by
+  run reference, and a missing field no longer shifts the values of the others (a
+  bounding box with a missing field keeps its values aligned).
 
 ## 5. Bounding boxes — breaking request validation
 
-**Where/state:** polytope-mars #108 merged. See [bbox_convention.md](bbox_convention.md).
+**Where/state:** polytope-mars #108, merged to develop. See [bbox_convention.md](bbox_convention.md).
 
-Corners are **south-west, then north-east**, in the order of `axes` (default
-latitude, longitude):
+Corners are **south-west, then north-east**, in the order of `axes` (default latitude,
+longitude):
 
 ```json
 {"feature": {"type": "boundingbox", "points": [[-21, 176], [-12, -178]]}}
 ```
 
-- South must not exceed north; latitudes must be within −90…90.
-- Longitudes run eastward from west to east. Signed **170 → −170 crosses the
-  antimeridian** and is split internally. Wrapped 350 → 10 is normalized to a
-  prime-meridian crossing; it is not the complementary span. Signed/wrapped
-  equivalents such as −10 and 350 are accepted.
-- The same longitude in different notation is zero width; a full circle uses
-  east = west + 360.
-- **North-first boxes are rejected**, not silently reordered. This validation
-  also applies when the output uses the legacy layout.
+- South must not exceed north; latitudes must be within −90…90. Otherwise the request
+  is rejected.
+- Longitude runs **eastward from west to east**:
+  - Signed **170 → −170 crosses the antimeridian** and is split into two boxes
+    internally. For example Fiji above is a 6° box, not the rest of the world.
+  - A wrapped 350 → 10 is normalized to a prime-meridian crossing, not the
+    complementary span. Signed/wrapped equivalents such as −10 and 350 are accepted.
+  - A prime-meridian crossing (west −5, east 5) is one ordinary box.
+  - The same longitude in different notation is zero width; a full circle needs
+    east = west + 360.
+- **North-first boxes are rejected**, not silently reordered. This validation also applies
+  when the output uses the legacy layout.
+- **Before:** a wrapped box such as `[[1, 359.9], [-1, 0.1]]` selected the complement of
+  the intended strip: the exploratory proposal behind this change measured about 143,000
+  points instead of 84 on O1280. That is a historical figure from the proposal, not a
+  property of any current deployment; [bbox_convention.md](bbox_convention.md) does not
+  repeat it.
 
-Exact boundary inclusion remains undocumented; do not infer an edge policy from
-these format examples. Polygon longitude/antimeridian limitations are not fixed
-merely by adopting the bounding-box rules.
+How the convention compares with common ones:
 
-## 6. Polygon holes and ring validation
+| Convention | Box format | Antimeridian crossing |
+|---|---|---|
+| polytope-mars, default axes | `[[south, west], [north, east]]` | west > east crosses |
+| GeoJSON (RFC 7946 §5) | flat `[west, south, east, north]`, longitude first | west > east crosses |
+| OGC API (Features/Coverages) `bbox` | four numbers in CRS axis order; WGS84 default `west,south,east,north` | west > east crosses |
+| WMS 1.3.0 `BBOX` | axis order per CRS; EPSG:4326 is `south,west,north,east`, the numbers of the two corners | – |
+| WKT `POLYGON((...))` | vertex list in `x,y` = lon,lat | edge interpretation left open |
 
-**Where/state:** polytope-mars #124 open. Coordinates follow `axes` (default
-`[lat, lon]`). Structure, not an ambiguous depth label, determines the request:
+- The eastward-sweep rule is the GeoJSON/OGC API convention. RFC 7946's example is the
+  Fiji archipelago: bbox `[177, -20, -178, -16]` covers 5° of longitude across the
+  antimeridian, while the complementary `[-178, -20, 177, -16]` covers 355°.
+- GeoJSON §3.1.9 cuts geometries at the antimeridian, as the box is split here.
+- Deliberate differences from GeoJSON: two corner *points* in `axes` order instead of a
+  flat longitude-first array, and wrapped longitudes (`350` = `-10`) are accepted.
 
-| Structure | Actual list depth | Meaning | Labels |
-|---|---|---|---|
-| List of points: ring | 2 | One filled polygon | one |
-| List of rings: [ring, ring, …] | 3 | Separate filled polygons; not holes | one per ring |
-| List of polygons: [[outer, hole, …], [outer], …] | 4 | Each polygon has one outer ring and optional holes | one per polygon |
-| Deeper nesting or mixed/ragged forms | ≥5 / invalid | rejected | — |
-
-A single polygon with a hole is `shape: [[outer, hole]]`, **not depth 5**.
-A ring is a list of coordinate pairs. The old guide's depth-4 rejection row was
-incorrect: it described this same newly supported structure.
-
-Example for #124, one polygon with an outer ring and one hole (default lat/lon):
-
-```json
-{"feature": {"type": "polygon", "shape": [[
-  [[50, 7], [50, 8], [51, 8], [51, 7]],
-  [[50.2, 7.2], [50.8, 7.2], [50.8, 7.8], [50.2, 7.8]]
-]], "labels": ["bonn-area"]}}
-```
-
-- Rings need at least three distinct vertices and finite numeric coordinate pairs.
-  Closing the ring by repeating the first vertex is optional.
-- A polygon **with holes** requires an anticlockwise outer and clockwise holes
-  in `(longitude, latitude)`, respecting the configured axes. Rings are not silently
-  reversed. A polygon without holes remains direction-free, including `[outer]`.
-- **Addition beyond the old guide:** holes must lie within their outer polygon;
-  a hole extending outside is rejected.
-- All rings of a polygon share one label/identity. Vertex limits count all rings,
-  including optional repeated closing vertices supplied in the request.
-- General topology validation, such as every self-crossing or overlapping-hole
-  case, and exact boundary inclusion are not promised by this change.
+**Limitations.** Exact inclusion of grid points on the box edge is not documented; do
+not infer an edge policy from these examples. Polygon longitude/antimeridian limitations
+are not fixed by the bounding-box rules.
 
 ## 7. Inclusive step ranges
 
 **Where/state:** polytope-mars #102, merged and released. A step range with
 `start: 0, end: 24` includes step 24.
 
-## 8. Streaming and the layout transition
+## 8. Streaming and layout selection
 
-**Where/state:** the streaming engine is merged (covjsonkit #140; polytope-mars
-#118/#123). polytope-mars #126 is open for per-point tags in the block interface,
-without an output change. Full spec alignment/layout selection is in progress;
-do not assume develop streaming already emits the new non-streaming layout.
+**Where/state:** the streaming engine is merged: covjsonkit #140 and #162,
+polytope-mars #118, #123, #126. **Layout selection in polytope-mars is open (#130).**
 
-Planned **server configuration**, not a request key:
+`covjsonkit.stream.CovjsonStreamEncoder` writes a CoverageJSON document in pieces from a
+block stream, so large requests are not built as one Python object. It supports both
+layouts:
+
+- **`layout="legacy"`** (the library default) writes the covjsonkit 0.2.26 output.
+- **`layout="spec"`** writes longitude-first x/y/(z) coordinates, split reference
+  systems and spec ranges. The producer supplies ISO UTC valid times and `header.include_z`;
+  this writer does not compute forecast times.
+
+In the spec layout:
+
+- **Area features** (bounding box, circle, frame, polygon) stream as `MultiPoint`, one
+  coverage per group, as the non-streaming area encoders write them, **without labels**.
+  Shapefile headers are not supported by the stream encoder.
+- **Point features** are buffered and written at the end: MultiPointSeries for timeseries
+  (unique cells, point-major levels, `mars:pointCompositeIndices` and optional
+  `mars:pointLabels`), PointSeries/position/profile with request-order tags and typed
+  labels. The optional `max_point_buffer_bytes` setting refuses oversize point buffers; it
+  is unset (unlimited) by default and does not cap the producer's whole-tree extraction.
+- Missing values (NaN) are written as `null`, and the behaviour of the encoder fixes in the
+  section above applies.
+
+**Layout selection in polytope-mars (coming with #130, not on polytope-mars `develop`
+yet).** A server option and a per-request key:
 
 ```yaml
 encoders:
   covjson:
-    layout: spec  # legacy | spec; default spec
+    layout: legacy  # legacy | spec; default legacy
 ```
 
-`spec` selects the new CoverageJSON contract. `legacy` preserves the existing
-streaming layout for migration; it does not restore old request validation.
-Legacy is intended to remain for **one release, pending confirmation** of the
-retention window. Availability of the option follows the streaming implementation.
+```json
+{"feature": {"type": "boundingbox", "points": [[-21, 176], [-12, -178]], "layout": "spec"}}
+```
 
-**Tensogram is unaffected by the CovJSON layout option and area-MPS grouping.**
-Request-side geometry/validation rules still apply whichever output format is
-selected. No new Tensogram schema or label-output promise is made here.
+`layout` in the feature dictionary is `"spec"` or `"legacy"`; when omitted the server
+default applies. **Legacy is the default** and is the old 0.2.26 output. It preserves
+the existing streaming layout for migration; it does not restore old request validation.
+Until #130 lands polytope-mars `develop` streams the legacy layout. The server layout
+setting is separate from the Python decoder's `legacy` flag (§9). **Tensogram output is
+unaffected** by the layout. Request-side rules (bounding-box validation, label
+rejection) apply whichever output format is selected.
 
-Streaming processes blocks to control large-area memory use. Point/series buffering
-and any temporary-disk requirements must be checked against the deployment's limits;
-this guide makes no unmeasured speed or fixed-memory guarantee.
+**Memory.** Streaming bounds the array text of the streamed area domains to fragments of
+at most `max_fragment_bytes` (8 MiB by default); covjsonkit's `tests/test_stream_memory.py`
+checks that 5 million points of streamed output (over 300 MB of JSON) grow peak RSS by
+less than 100 MB. polytope-mars' `docs/design/measurements.md` measures the whole
+pipeline on one request (EFAS Danube bounding box, 634,550 points × 10 steps = 6.3
+million values, 10 coverages, 337 MiB of CoverageJSON; AMD Ryzen 9 7950X, fake gribjump,
+output discarded; the layout used is not stated there):
+
+| Path | Memory budget | Peak RSS growth | Output |
+|---|---|---:|---:|
+| streaming | 200 MB | 124 MB | 337 MiB |
+| streaming | none | 86 MB | 337 MiB |
+| streaming | 20 MB | refused (one field needs about 45 MB) | - |
+
+An earlier measurement of the same request (163 MB with a 200 MB budget, 123 MB with a
+20 MB budget) came from an implementation that cut a field into latitude bands when the
+budget was too small for it. That is no longer how it works: a field is never split, and
+a budget that cannot hold one field refuses the request. For comparison, the buffered
+path (`extract()` + `json.dumps`) grew by 2,050 MB, and the pre-streaming release
+(polytope 2.1.20, covjsonkit 0.2.26) by 5,242 MB.
+
+Point features and the structural fragments of a coverage are not covered by the
+fragment limit, and no wall-clock or fixed-memory guarantee is made for deployments.
 
 ## 9. Canonical xarray and FieldList APIs — breaking
 
-**Where/state:** covjsonkit #156 open, superseding #148, stacked on #154. The
-`legacy=True` keyword and new default below require that refactor; develop without
-it still uses the old default and may not accept that keyword. See
+**Where/state:** covjsonkit #156 (supersedes #148), merged to develop and not yet
+released. The released 0.2.28 has the old default and does not accept the `legacy=True`
+keyword. Design and rules:
 [xarray_refactor_design.md](xarray_refactor_design.md).
+
+Before, `to_xarray()` used different dimension names per feature and often returned a
+list of Datasets. Now every feature except trajectory returns **one Dataset** with one
+shared vocabulary, built so earthkit-data can turn it into a FieldList.
+
+| | Before (`legacy=True`) | Now (default) |
+|---|---|---|
+| Return type | Dataset, or a list (per point, per member) | always one Dataset |
+| Time | `t`; `datetime`+`t`; `datetimes`+`steps`; `datetime`+`time` | `forecast_reference_time` + `step` (as earthkit-data 1.x); `valid_time` on request or when the run time is unknown |
+| Points | size-1 `latitude`/`longitude` dims, or a `points` dim | `points` dim with `latitude`/`longitude` coordinates |
+| Ensemble members | a dim, or separate Datasets | `number` dim for several members; scalar for one; none for non-ensemble data |
+| Levels | dim, scalar, or per-Dataset | `levelist` dim for several levels; scalar for one; none for surface data |
+| Labels | `ds.attrs["label"]`, one Dataset per point | `label` coordinate on `points` |
+| Missing combinations | split into separate Datasets | NaN |
+| Metadata attrs | copied from the first coverage (wrong `levelist` on multi-level output) | correct per field |
 
 ```python
 decoded = Covjsonkit().decode(covjson)
@@ -261,88 +469,156 @@ fields = decoded.to_field_dicts()
 fieldlist = decoded.to_fieldlist()  # needs covjsonkit[earthkit]
 ```
 
-- Default time dimensions are `forecast_reference_time` + `step`, with singleton
-  runs/steps squeezed to scalar coordinates. `valid_time` is also present.
-- An unknown run time, including `class=ce, stream=efcl`, makes `auto` fall back
-  to a `valid_time` dimension. That dimension is never squeezed. Forcing
-  `time_dims="forecast"` with unknown run time raises.
-- Explicit lists `["forecast_reference_time","step"]` (either order) and
-  `["valid_time"]` are accepted. Step is **valid − run**, including anoffset.
-- Ensemble data has `number` (dimension for several members, scalar for one);
-  non-ensemble data has none. Ensemble means several members, type pf/cf, or a
-  non-zero member. Surface data has no `levelist`; otherwise levels come from
-  domain z, not metadata, and are scalar or dimensional by count.
-- Dimension order is time, number, levelist, points (or latitude/longitude for
-  grids). Points are never squeezed. A typical two-step, two-member request gives
-  `(step, number, points)` with a scalar run coordinate.
-- A **logical requested point**, not necessarily a unique physical cell, occupies
-  one points slot shared across levels, times and members. MPS mappings expand
-  request order and duplicates. Labels are typed coordinates, so 0 and "0" stay
-  distinct. MultiPoint polygons add `area_id` and retain overlap duplicates.
-- Sparse runs leave NaN holes. Colliding values from different known runs work in
-  forecast layout but raise in valid-time layout. Genuine unmapped MPS duplicates
-  raise. Unlabelled PointSeries/profile and identical unlabelled polygon requests
-  follow the old nth-occurrence convention: their JSON alone cannot distinguish
-  requests from malformed repeated data. That boundary remains a review question.
-- Field methods keep one field per parameter/run/valid time/member/level; runs
-  are never merged there. Labels do not survive into a FieldList. Wrapping a sparse
-  Dataset through earthkit may add all-NaN padding fields for its run × step grid.
-- `legacy=True` means the **#154 mapping-aware legacy output**, not pre-labels
-  released output. It retains MPS mapping expansion; snapshots cover both the
-  original decoder layouts and labelled/mapped outputs.
-- Trajectory keeps its old xarray layout; its field methods raise NotImplementedError.
+**Before** (`legacy=True`), 2 points, 2 times, 2 ensemble members (MultiPointSeries):
 
-Known limitations: earthkit-data 1.3.1's Dataset wrapper loses non-pressure/model/
-surface level *types* (hl/pt/pv/sol); direct covjsonkit `to_fieldlist()` preserves
-them. The pre-existing standalone Coverage top-level-only domainType wrapping issue
-is not fixed. The lifetime of the legacy decoder API is a release-policy decision.
+```text
+list of 2 Datasets, one per member
+  Dimensions: (t: 2, points: 2)
+  attrs: number: 0 and number: 1  (only in the attributes)
+```
 
-## 10. Area MultiPointSeries — breaking, in progress
+**Now** (default, `time_dims="auto"`): one run, so `forecast_reference_time` is a
+scalar coordinate; two steps, so `step` is a dimension:
 
-**Where/state:** area integration is in progress, not merged. Earlier experiment
-PRs covjsonkit #149 / polytope-mars #122 are references, not a finalized deployment
-contract. This section is the target to verify in that integration.
+```text
+Dimensions:                  (step: 2, number: 2, points: 2)
+Coordinates:
+  * step                     (step) timedelta64[ns] 00:00:00 06:00:00
+    valid_time               (step) datetime64[ns] 2025-01-01 2025-01-01T06:00:00
+  * number                   (number) int64 0 1
+    latitude                 (points) float64 48.0 50.0
+    longitude                (points) float64 11.0 12.0
+    forecast_reference_time  datetime64[ns] 2025-01-01
+Data variables:
+    2t                       (step, number, points) float64 264.9 274.9 265.9 ... 273.8 264.8 274.8
+```
 
-For supported area features with CovJSON output, aggregate steps onto `t` of one
-MultiPointSeries coverage per **run, member and polygon/area** instead of one
-MultiPoint coverage per step. **Coverage order is run → member → polygon
-(decided)**. Each polygon keeps its own cells/identity; overlaps are not deduplicated
-across polygons. Timeseries/position/profile/trajectory selection is unchanged.
-Tensogram keeps its existing grouping.
+**Now, with `to_xarray(time_dims="valid_time")`:**
 
-Use `t` + composite, `[lon, lat(, level)]`, and ranges shaped
-`[n_times, n_points × n_levels]`. The area-series design is **level-major**, unlike
-the point-major timeseries MPS (§3). Step-varying metadata is read from t/ranges,
-not one scalar metadata step.
+```text
+Dimensions:                  (valid_time: 2, number: 2, points: 2)
+Coordinates:
+  * valid_time               (valid_time) datetime64[ns] 2025-01-01 2025-01-01T06:00:00
+    forecast_reference_time  (valid_time) datetime64[ns] 2025-01-01 2025-01-01
+  * number                   (number) int64 0 1
+    latitude                 (points) float64 48.0 50.0
+    longitude                (points) float64 11.0 12.0
+Data variables:
+    2t                       (valid_time, number, points) float64 264.9 274.9 265.9 ... 273.8 264.8 274.8
+```
 
-The experiments retain planned missing-step rows as null and omit empty runs.
-Confirm missing-field/time rules, polygon labels and decoder area identity in the
-final area PR. The current #156 decoder treats MPS as point data and supplies no
-area_id merely because an MPS originated from an area. Area MPS also uses the
-timeseries decoder, so former MultiPoint GeoTIFF conversion is not available.
-These changes do not enable otherwise unsupported Frame/shapefile service adapters.
+Coverages with a point label add a `label` coordinate on `points` (not in this example).
+Dimension order is always the time dims, `number`, `levelist`, then `points` (or
+`latitude`, `longitude` for a grid): with several members and levels the default dims are
+`(step, number, levelist, points)`; with one member and one level `number` and `levelist`
+are scalar coordinates.
+
+**Rules.**
+
+- **Members and levels** are decided by meaning, not by the encoder defaults (encoders
+  write `number: 0` and `levelist: 0` even for non-ensemble surface data). Data is an
+  **ensemble** when it has several members, MARS `type` pf or cf, or a non-zero member
+  number. The level comes only from the domain `z` axis (or the `z` part of a composite),
+  never from `mars:metadata.levelist`; `levtype=sfc` gives no `levelist`.
+- **Time.** Default (`time_dims="auto"`): `forecast_reference_time` + `step`, with a single
+  run and/or step squeezed to a scalar coordinate (earthkit's `squeeze=True`). The
+  `valid_time` coordinate (domain `t`, anoffset applied) is always present over the
+  remaining time dims. `class=ce, stream=efcl` has **no** run time; every other stream uses
+  "Forecast date", and a missing one makes the run time unknown. If the run time is unknown
+  for any field, `auto` falls back to a `valid_time` dimension, never squeezed, and
+  forcing `time_dims="forecast"` raises `ValueError`. Explicit lists
+  `["forecast_reference_time","step"]` (either order) and `["valid_time"]` are accepted;
+  anything else raises. `step` is **valid − run**, including anoffset, so it can be negative
+  and may differ from the MARS `step`. (earthkit-data 0.x called the option
+  `time_dim_mode`.)
+- **Sparse runs and collisions.** Where a run lacks a step, the cell is NaN. Two runs that
+  give the same parameter, member, level and cells at the same valid time (run 00 step 12
+  and run 12 step 0) are fine in the forecast layout, but raise `ValueError` with
+  `time_dims="valid_time"`. A run time unknown, or identical run times (a real duplicate),
+  raises in every layout, suggesting `to_xarray(legacy=True)`.
+- **Points.** One slot on `points` per **logical requested point**, shared across levels,
+  times and members, not necessarily a unique physical cell. MultiPointSeries mappings
+  expand in request order including duplicates; labels are typed coordinates, so 0 and
+  "0" stay distinct. Levels never become extra points. Points are never squeezed. A Grid
+  keeps `latitude`/`longitude` as dimensions.
+- **Area features (MultiPoint)** keep overlap duplicates: the same latitude/longitude can
+  appear in several slots, one per area. There is **no public `area_id`** coordinate or
+  column. Internally an area is identified by its label when a coverage has one (for
+  example from another producer; polytope-mars rejects labels on area features), else by
+  its point set plus the occurrence of that set within the same member, run, valid time and
+  levels. This identity does not depend on which parameter ranges a coverage carries.
+- **Missing data.** Points with no data and ranges that are absent from a coverage are NaN
+  (§ "Encoder fixes").
+- **Point identity of coverages.** A point coverage is identified by its `label`, else by
+  its points plus the occurrence among identical coverages at the same member, run, valid
+  time and level, whatever parameters it carries. A producer that splits one point's data
+  across several coverages must give them the same label. See
+  [multipointseries-labels.md](multipointseries-labels.md). Unlabelled repeated
+  PointSeries/profile coverages and identical unlabelled areas follow this
+  nth-occurrence convention because their JSON alone cannot distinguish requests from
+  malformed repeated data; that boundary remains a review question. Genuine unmapped
+  MultiPointSeries duplicates raise.
+- **Fields.** `to_field_dicts()` and `to_fieldlist()` keep one field per parameter, run,
+  valid time, member and level, holding all points; runs are never merged there. Field
+  dicts carry `valid_datetime` and, when known, `base_datetime`; earthkit derives the step.
+  `to_fieldlist()` needs `pip install covjsonkit[earthkit]` (earthkit-data ≥ 1.3) and
+  raises an `ImportError` that says so without it.
+- **`legacy=True`** means the **#154 mapping-aware legacy output**, not pre-labels
+  released output: it keeps the old return types and layouts and expands MultiPointSeries
+  mappings. Snapshot tests pin both. Decoder subclasses implement `_to_xarray_legacy`
+  instead of only `to_xarray`.
+- **Trajectory (Path)** keeps its old xarray layout with or without `legacy=True`; its
+  field methods raise `NotImplementedError`. `get_coordinates` and `to_geojson` are
+  unchanged and describe the unique domain cells, not expanded request identities.
+
+How the default layout compares with earthkit-data's own output for point data (checked by
+the author with earthkit-data 1.3.1): time `forecast_reference_time` + `step` and
+`time_dims=["valid_time"]` agree (covjsonkit's `valid_time` is never squeezed); the names
+differ on purpose, keeping the MARS vocabulary:
+
+| | earthkit `fieldlist.to_xarray()` | covjsonkit `to_xarray()` |
+|---|---|---|
+| members | `member` | `number` |
+| levels | `level` | `levelist` |
+| points | `values` | `points` |
+
+**Known limitations.**
+
+- **Labels do not survive into a FieldList.** A field covers all points and earthkit has no
+  per-point label. Keep the Dataset if you need labels.
+- Wrapping a sparse Dataset through earthkit (`ekd.from_object(ds).to_fieldlist()`) may add
+  all-NaN padding fields for its run × step grid; `to_fieldlist()` does not.
+- **Level types other than pressure, model and surface are lost when earthkit wraps the
+  Dataset.** earthkit-data 1.3.1 reads height (`hl`), potential temperature (`pt`),
+  potential vorticity (`pv`) and soil (`sol`) levels from an xarray coordinate as type
+  "unknown"; the values are correct. covjsonkit's own `to_fieldlist()` keeps every level
+  type.
+- Ensemble or level information that only some coverages have cannot share one Dataset;
+  the decoder raises `ValueError` suggesting `legacy=True`.
+- Not fixed: a standalone Coverage whose `domainType` is only at the top level is wrapped
+  into a collection of type "Grid" (this already affected the legacy output).
+- Trajectory output is unchanged.
+- How long `to_xarray(legacy=True)` is kept is a release-policy decision that is not made.
 
 ## Unreleased migration notes
 
-- Update raw CoverageJSON readers for x/y/z names, longitude-first composites,
-  split references, ISO Z times and scalar ranges (§1).
-- Read valid times from t; retain run identity separately. Recheck anoffset and
-  non-EFAS hindcast coverage counts/references (§2).
+- Update raw CoverageJSON readers for x/y/z names, longitude-first composites, split
+  references, ISO Z times and scalar ranges (§1) when the spec layout is selected.
+- Read valid times from `t`; keep run identity separately. Recheck anoffset and non-EFAS
+  hindcast coverage counts and references (§2).
 - Do not assume one timeseries coverage per point or per level. Read the shared
-  composite/ranges and, once available, the request mapping (§§3–4).
-- Expect duplicate requested identities, null cells and request order; label keys
-  appear only when supplied. #155 also changes wholly absent results to empty
-  collections and prunes unused field metadata/parameters.
-- **#108 rejects north-first bounding boxes.** Send SW then NE in axes order;
-  west > east is a crossing, not a request for the complementary longitude span.
-- #124 adds hole nesting, winding/containment and malformed-ring validation.
-  Existing filled-ring requests stay direction-free; a second depth-3 ring is
-  still a separate filled polygon, not a hole.
-- #156 changes the default xarray return type/dimension names. Request legacy
-  explicitly during migration, or adapt to the canonical Dataset/time_dims API.
-  Decoder subclasses implement `_to_xarray_legacy` rather than only `to_xarray`.
-- The planned server default is `layout: spec`; plan client migration before
-  deployment. Legacy retention is one release **pending confirmation**. It is a
-  server setting, separate from the Python decoder's legacy flag.
-- Area MPS will change coverage count/order and GeoTIFF availability (§10); it is
-  not yet merged. No release date or version is promised by this guide.
+  composite/ranges and the request mapping (§§3–4).
+- Expect duplicate requested identities, null cells and request order; label keys appear
+  only when supplied. Expect `null` instead of NaN, omitted absent ranges, empty
+  collections and cells without data kept as null in area output (#155).
+- **#108 rejects north-first bounding boxes.** Send SW then NE in axes order; west > east
+  is a crossing, not a request for the complementary longitude span.
+- #156 changes the default xarray return type and dimension names from the first release
+  that contains it. Request `legacy=True`
+  explicitly during migration, or adapt to the canonical Dataset/`time_dims` API.
+- The polytope-mars server default stays `layout: legacy` (the old output). With #130 a
+  server or a request can select `spec`; plan client migration before changing a
+  deployment's default. The setting is separate from the decoder's `legacy` flag.
+- Area features keep MultiPoint output and reject labels; nothing changes for them except
+  the spec layout, null cells and the shared fixes above.
+- No release date or version is promised by this guide.

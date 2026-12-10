@@ -166,7 +166,7 @@ class TestMultiPointSeriesDecoder:
     def test_to_xarray_single_dataset(self):
         tree = _surface_tree([(48.0, 11.0, [264.9, 263.8]), (50.0, 12.0, [274.9, 273.8])])
         cj = Covjsonkit().encode("CoverageCollection", "MultiPointSeries").from_polytope(tree)
-        ds = Covjsonkit().decode(cj).to_xarray()
+        ds = Covjsonkit().decode(cj).to_xarray(legacy=True)
 
         assert dict(ds.sizes) == {"t": 2, "points": 2}
         assert list(ds["latitude"].values) == [48.0, 50.0]
@@ -189,7 +189,7 @@ class TestMultiPointSeriesDecoder:
         # must decode to the same per-point values.
         pts = [(48.0, 11.0, [264.9, 263.8]), (50.0, 12.0, [274.9, 273.8])]
         multi = Covjsonkit().encode("CoverageCollection", "MultiPointSeries").from_polytope(_surface_tree(pts))
-        ds = Covjsonkit().decode(multi).to_xarray()
+        ds = Covjsonkit().decode(multi).to_xarray(legacy=True)
         # point 0 series over t
         assert ds["2t"].sel(points=0).values.tolist() == [264.9, 263.8]
         assert ds["2t"].sel(points=1).values.tolist() == [274.9, 273.8]
@@ -262,7 +262,7 @@ class TestMultiPointSeriesMonth:
     def test_month_roundtrip_to_xarray(self):
         tree = _month_tree([(48.0, 11.0, [300.0, 301.0]), (50.0, 12.0, [310.0, 311.0])])
         cj = Covjsonkit().encode("CoverageCollection", "MultiPointSeries").from_polytope_month(tree)
-        ds = Covjsonkit().decode(cj).to_xarray()
+        ds = Covjsonkit().decode(cj).to_xarray(legacy=True)
         assert dict(ds.sizes) == {"t": 2, "points": 2}
         assert ds["2t"].sel(points=0).values.tolist() == [300.0, 301.0]
         assert ds["2t"].sel(points=1).values.tolist() == [310.0, 311.0]
@@ -291,7 +291,7 @@ class TestMultiPointSeriesStep:
     def test_step_roundtrip_to_xarray(self):
         tree = _step_tree([(48.0, 11.0, [264.0, 263.0]), (50.0, 12.0, [274.0, 273.0])])
         cj = Covjsonkit().encode("CoverageCollection", "MultiPointSeries").from_polytope_step(tree)
-        ds = Covjsonkit().decode(cj).to_xarray()
+        ds = Covjsonkit().decode(cj).to_xarray(legacy=True)
         assert dict(ds.sizes) == {"t": 2, "points": 2}
         assert ds["2t"].sel(points=0).values.tolist() == [264.0, 263.0]
         assert ds["2t"].sel(points=1).values.tolist() == [274.0, 273.0]
@@ -412,8 +412,10 @@ def _month_pl_tree():
         node("param", ("167",)),
     )
     leaf = tip(tree)
-    leaf.add_child(make_point(48.0, 11.0, [300.0, 301.0, 302.0, 303.0]))
-    leaf.add_child(make_point(50.0, 12.0, [310.0, 311.0, 312.0, 313.0]))
+    # Compressed leaf order follows product(levelist, year, month, param).
+    # Keep the requested values feb=(300,301), mar=(302,303) at the first point.
+    leaf.add_child(make_point(48.0, 11.0, [300.0, 302.0, 301.0, 303.0]))
+    leaf.add_child(make_point(50.0, 12.0, [310.0, 312.0, 311.0, 313.0]))
     return tree
 
 
@@ -645,7 +647,7 @@ class TestMultiPointSeriesVerticalDecoder:
 
     def test_to_xarray_levelist_dimension(self):
         _, dec = self._decoded_forecast()
-        ds = dec.to_xarray()
+        ds = dec.to_xarray(legacy=True)
         assert dict(ds.sizes) == {"t": 2, "points": 2, "levelist": 2}
         assert ds["levelist"].values.tolist() == [850, 500]
         assert list(ds["latitude"].values) == [48.0, 50.0]
@@ -661,14 +663,14 @@ class TestMultiPointSeriesVerticalDecoder:
             .encode("CoverageCollection", "timeseries")
             .from_polytope(_forecast_pl_tree(p1=(5.0, 6.0, None, None)))
         )
-        ds = Covjsonkit().decode(cj).to_xarray()
+        ds = Covjsonkit().decode(cj).to_xarray(legacy=True)
         assert np.isnan(ds["2t"].sel(points=1, levelist=500).values).all()
         assert ds["2t"].sel(points=1, levelist=850).values.tolist() == [5.0, 6.0]
 
     def test_to_xarray_single_level_scalar_coordinate(self):
         tree = _step_pl_tree(levels=(850,))
         cj = Covjsonkit().encode("CoverageCollection", "timeseries").from_polytope_step(tree)
-        ds = Covjsonkit().decode(cj).to_xarray()
+        ds = Covjsonkit().decode(cj).to_xarray(legacy=True)
         assert dict(ds.sizes) == {"t": 2, "points": 2}
         assert float(ds["levelist"]) == 850
 
@@ -680,7 +682,7 @@ class TestMultiPointSeriesVerticalDecoder:
         rng = cov["ranges"]["2t"]
         rng["values"] = [v for k, v in enumerate(rng["values"]) if k % 4 != 3]
         rng["shape"] = [2, 3]
-        ds = Covjsonkit().decode(cj).to_xarray()
+        ds = Covjsonkit().decode(cj).to_xarray(legacy=True)
         assert dict(ds.sizes) == {"t": 2, "points": 3}
         assert ds["levelist"].dims == ("points",)
         assert ds["levelist"].values.tolist() == [850, 500, 850]
@@ -705,7 +707,7 @@ class TestMultiPointSeriesVerticalDecoder:
         fc.add_child(make_point(48.0, 11.0, [1.0, 2.0, 3.0, 4.0]))
         fc.add_child(make_point(50.0, 12.0, [5.0, 6.0, 7.0, 8.0]))
         cj = Covjsonkit().encode("CoverageCollection", "timeseries").from_polytope(tree)
-        ds0, ds1 = Covjsonkit().decode(cj).to_xarray()
+        ds0, ds1 = Covjsonkit().decode(cj).to_xarray(legacy=True)
         assert dict(ds0.sizes) == {"t": 1, "points": 2, "levelist": 2}
         assert ds0.attrs["number"] == 0 and ds1.attrs["number"] == 1
 
@@ -795,7 +797,7 @@ class TestMultiPointSeriesDecoderLayouts:
         cj = getattr(self, builder)()
         dec = Covjsonkit().decode(cj)
 
-        ds = dec.to_xarray()
+        ds = dec.to_xarray(legacy=True)
         assert dict(ds.sizes) == {"t": 2, "points": 2}
         assert list(ds["latitude"].values) == [48.0, 50.0]
         assert list(ds["longitude"].values) == [11.0, 12.0]
@@ -856,21 +858,9 @@ class TestStepForecastDate:
         assert len(cj["coverages"][0]["domain"]["axes"]["t"]["values"]) == 4
 
 
-_NULL_LEAF_XFAIL = pytest.mark.xfail(
-    strict=True,
-    reason="null spatial leaf dropped by walker; fixed on feature/add_identifiers",
-)
-
-
 class TestWhollyNullSpatialLeaf:
-    """A spatial point that is null everywhere is dropped by the tree walkers.
+    """The labels walker keeps null spatial leaves, including without tags."""
 
-    Pre-existing on 62ed28b (identical failure there, also for PointSeries); the
-    walker rewrite arrives with feature/add_identifiers. These strict xfails turn into
-    failures when that lands, prompting removal of the marker.
-    """
-
-    @_NULL_LEAF_XFAIL
     def test_forecast_null_point_kept_as_nulls(self):
         tree = chain(
             TensorIndexTree(),
@@ -891,7 +881,6 @@ class TestWhollyNullSpatialLeaf:
         assert cj["coverages"][0]["domain"]["axes"]["composite"]["values"] == [[11.0, 48.0], [12.0, 50.0]]
         assert cj["coverages"][0]["ranges"]["2t"]["values"] == [1.0, None, 2.0, None]
 
-    @_NULL_LEAF_XFAIL
     def test_step_null_point_kept_as_nulls(self):
         tree = chain(
             TensorIndexTree(),
@@ -912,7 +901,6 @@ class TestWhollyNullSpatialLeaf:
         cj = Covjsonkit().encode("CoverageCollection", "MultiPointSeries").from_polytope_step(tree)
         assert cj["coverages"][0]["ranges"]["2t"]["values"] == [1.0, None, 2.0, None]
 
-    @_NULL_LEAF_XFAIL
     def test_month_null_point_kept_as_nulls(self):
         tree = chain(
             TensorIndexTree(),

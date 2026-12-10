@@ -1,0 +1,105 @@
+{
+  "datasets": [
+    {
+      "attrs": {
+        "Forecast date": "2025-07-14T00:00:00Z",
+        "class": "ce",
+        "date": "2024-03-01",
+        "domain": "g",
+        "expver": "4321",
+        "levelist": 0,
+        "levtype": "sfc",
+        "number": 0,
+        "stream": "enfh",
+        "type": "sfo"
+      },
+      "variables": {
+        "2t": {
+          "attrs": {
+            "long_name": "2t",
+            "type": "Parameter",
+            "units": "K"
+          },
+          "dims": [
+            "t",
+            "points"
+          ],
+          "dtype": "float64"
+        },
+        "latitude": {
+          "attrs": {},
+          "dims": [
+            "points"
+          ],
+          "dtype": "float64"
+        },
+        "longitude": {
+          "attrs": {},
+          "dims": [
+            "points"
+          ],
+          "dtype": "float64"
+        },
+        "t": {
+          "attrs": {},
+          "dims": [
+            "t"
+          ],
+          "dtype": "datetime64[ns]"
+        }
+      }
+    },
+    {
+      "attrs": {
+        "Forecast date": "2025-07-15T00:00:00Z",
+        "class": "ce",
+        "date": "2024-03-01",
+        "domain": "g",
+        "expver": "4321",
+        "levelist": 0,
+        "levtype": "sfc",
+        "number": 0,
+        "stream": "enfh",
+        "type": "sfo"
+      },
+      "variables": {
+        "2t": {
+          "attrs": {
+            "long_name": "2t",
+            "type": "Parameter",
+            "units": "K"
+          },
+          "dims": [
+            "t",
+            "points"
+          ],
+          "dtype": "float64"
+        },
+        "latitude": {
+          "attrs": {},
+          "dims": [
+            "points"
+          ],
+          "dtype": "float64"
+        },
+        "longitude": {
+          "attrs": {},
+          "dims": [
+            "points"
+          ],
+          "dtype": "float64"
+        },
+        "t": {
+          "attrs": {},
+          "dims": [
+            "t"
+          ],
+          "dtype": "datetime64[ns]"
+        }
+      }
+    }
+  ],
+  "domainType": "MultiPointSeries",
+  "length": 2,
+  "return_type": "list"
+}

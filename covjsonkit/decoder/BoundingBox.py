@@ -9,7 +9,7 @@ import xarray as xr
 from scipy.spatial import cKDTree
 
 from ..encoder.encoder import sort_step_values
-from .decoder import Decoder
+from .decoder import Decoder, nulls_as_nan
 
 
 class BoundingBox(Decoder):
@@ -54,7 +54,7 @@ class BoundingBox(Decoder):
         for parameter in self.parameters:
             values[parameter] = []
             for range in self.ranges:
-                values[parameter].append(range[parameter]["values"])
+                values[parameter].append(self.range_values(range, parameter))
             # values[parameter] = [
             #    value for sublist in values[parameter] for value in sublist
             # ]
@@ -152,7 +152,8 @@ class BoundingBox(Decoder):
         geojson = {"type": "FeatureCollection", "features": features}
         return geojson
 
-    def to_xarray(self):
+    @nulls_as_nan
+    def _to_xarray_legacy(self):
         dims = ["datetimes", "number", "steps", "points"]
         dataarraydict = {}
 
@@ -190,9 +191,9 @@ class BoundingBox(Decoder):
             number = coverage["mars:metadata"]["number"]
             step = coverage["mars:metadata"]["step"]
             for parameter in self.parameters:
-                values[parameter].setdefault(datetime, {}).setdefault(number, {})[step] = coverage["ranges"][parameter][
-                    "values"
-                ]
+                values[parameter].setdefault(datetime, {}).setdefault(number, {})[step] = self.range_values(
+                    coverage["ranges"], parameter
+                )
 
         datetimes = sorted(list(set(datetimes)))
         numbers = sorted(list(set(numbers)))
