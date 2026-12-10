@@ -42,7 +42,7 @@ class Frame(Decoder):
         for parameter in self.parameters:
             values[parameter] = []
             for range in self.ranges:
-                values[parameter].append(range[parameter]["values"])
+                values[parameter].append(self.range_values(range, parameter))
         return values
 
     def get_coordinates(self):

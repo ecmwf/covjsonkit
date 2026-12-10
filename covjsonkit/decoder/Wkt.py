@@ -42,7 +42,7 @@ class Wkt(Decoder):
         for parameter in self.parameters:
             values[parameter] = []
             for range in self.ranges:
-                values[parameter].append(range[parameter]["values"])
+                values[parameter].append(self.range_values(range, parameter))
             # values[parameter] = [
             #    value for sublist in values[parameter] for value in sublist
             # ]

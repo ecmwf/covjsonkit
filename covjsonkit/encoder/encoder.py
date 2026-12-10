@@ -1,5 +1,8 @@
 from __future__ import annotations
 
+import copy
+import itertools
+import json
 import logging
 import re
 from abc import ABC, abstractmethod
@@ -57,6 +60,11 @@ def is_merged_node(node) -> bool:
     if MergedTensorIndexNode is not None:
         return isinstance(node, MergedTensorIndexNode)
     return hasattr(node, "axes") and getattr(node, "axes", None) is not None
+
+
+def number_or_none(value):
+    """Convert bitmap-missing NaN to JSON null without dropping its grid point."""
+    return None if value is None or np.isnan(value) else float(value)
 
 
 def parse_tag(tag) -> tuple:
@@ -658,6 +666,108 @@ class Encoder(ABC):
         return orjson.dumps(self.covjson)
 
     @staticmethod
+    def _time_slots(times):
+        """Identify repeated valid times by occurrence without losing any field."""
+        counts = {}
+        slots = []
+        for stamp in times:
+            occurrence = counts.get(stamp, 0)
+            slots.append((stamp, occurrence))
+            counts[stamp] = occurrence + 1
+        return slots
+
+    def _range_mask(self, values):
+        recorded = getattr(self, "_range_presence", {}).get(id(values))
+        return recorded[1] if recorded is not None else [value is not None for value in values]
+
+    def _finalize_collection(self):
+        """Prune fields across points, never prune a requested point in isolation.
+
+        A null point shares the available parameters/instants of its run with the
+        other points. Bitmap NaN counts as an available field even after it has
+        been converted to JSON null. Area and MultiPointSeries coverages already
+        contain their complete spatial group and are evaluated individually.
+        """
+        groups = {}
+        domain_type = self.covjson.get("domainType")
+        for index, coverage in enumerate(self.covjson["coverages"]):
+            if domain_type in ("PointSeries", "VerticalProfile"):
+                meta = {key: value for key, value in coverage["mars:metadata"].items() if key != "label"}
+                key = json.dumps(meta, sort_keys=True, default=str)
+            else:
+                key = index
+            groups.setdefault(key, []).append(coverage)
+        kept = []
+        for coverages in groups.values():
+            available = set()
+            active_times = set()
+            for coverage in coverages:
+                times = coverage["domain"]["axes"].get("t", {}).get("values", [None])
+                slots = self._time_slots(times)
+                for parameter, array in coverage["ranges"].items():
+                    mask = self._range_mask(array["values"])
+                    if any(mask):
+                        available.add(parameter)
+                    width = len(mask) // len(times) if times else 0
+                    for index, slot in enumerate(slots):
+                        if any(mask[index * width : (index + 1) * width]):
+                            active_times.add(slot)
+            if not available:
+                continue
+            for coverage in coverages:
+                axes = coverage["domain"]["axes"]
+                times = axes.get("t", {}).get("values", [None])
+                if domain_type == "Grid":
+                    # A Grid keeps every requested time step (missing ones as null): its decoder aligns
+                    # coverages positionally on the first coverage's time axis.
+                    keep = list(range(len(times)))
+                else:
+                    keep = [index for index, slot in enumerate(self._time_slots(times)) if slot in active_times]
+                if not keep:
+                    continue
+                coverage["ranges"] = {key: array for key, array in coverage["ranges"].items() if key in available}
+                for array in coverage["ranges"].values():
+                    data = array["values"]
+                    width = len(data) // len(times)
+                    mask = self._range_mask(data)
+                    selected = [value for index in keep for value in data[index * width : (index + 1) * width]]
+                    selected_mask = [value for index in keep for value in mask[index * width : (index + 1) * width]]
+                    self._range_presence[id(selected)] = (selected, selected_mask)
+                    array["values"] = selected
+                    if domain_type == "PointSeries":
+                        array["shape"], array["axisNames"] = range_shape(selected, "t")
+                    elif "t" in array.get("axisNames", []):
+                        # MultiPointSeries: resize the time dimension by name. The shape list may be
+                        # shared between ranges and coverages, so replace it rather than edit it.
+                        shape = list(array["shape"])
+                        shape[array["axisNames"].index("t")] = len(keep)
+                        array["shape"] = shape
+                if "t" in axes:
+                    axes["t"]["values"] = [times[index] for index in keep]
+                kept.append(coverage)
+        # Group processing must not change request/coverage order.
+        keep_ids = {id(coverage) for coverage in kept}
+        self.covjson["coverages"] = [coverage for coverage in self.covjson["coverages"] if id(coverage) in keep_ids]
+        present = {parameter for coverage in kept for parameter in coverage["ranges"]}
+        parameters = self.covjson.pop("parameters", {})
+        self.covjson["parameters"] = {name: parameter for name, parameter in parameters.items() if name in present}
+        return self.covjson
+
+    def _present_values(self, values):
+        """Normalize nulls while retaining field presence until all points are known."""
+        if not hasattr(self, "_range_presence"):
+            self._range_presence = {}
+        result = {}
+        for parameter, data in values.items():
+            if isinstance(data, dict):
+                result[parameter] = data
+                continue
+            normalized = [number_or_none(value) for value in data]
+            self._range_presence[id(normalized)] = (normalized, [value is not None for value in data])
+            result[parameter] = normalized
+        return result
+
+    @staticmethod
     def _prune_dates_without_data(fields, coords, range_dict) -> None:
         """Remove the dates for which no point has any data, after a tree walk.
 
@@ -670,13 +780,65 @@ class Encoder(ABC):
         empty = [date for date in fields["dates"] if date not in with_data]
         if not empty:
             return
-        if len(empty) == len(fields["dates"]):
-            raise ValueError("No data was returned.")
         fields["dates"] = [date for date in fields["dates"] if date in with_data]
         for date in empty:
             coords.pop(date, None)
         for key in [key for key in range_dict if key[0] in empty]:
             del range_dict[key]
+
+    @staticmethod
+    def _requested_points(coords, dates) -> set:
+        """Identities of the requested points found at any of ``dates``.
+
+        A requested point is a tag (index and label) when the tree is tagged, else its grid cell. Used to
+        decide whether the output has several points when the points differ from date to date.
+        """
+        identities = set()
+        for date in dates:
+            composite = coords[date]["composite"]
+            tags = coords[date].get("tags")
+            check_tag_count(tags, len(composite))
+            for i, cell in enumerate(composite):
+                if tags and tags[i]:
+                    identities.update(("tag", index, label) for index, label in tags[i])
+                else:
+                    identities.add(("cell", tuple(cell)))
+        return identities
+
+    @staticmethod
+    def _union_series_points(coords, range_dict, dates, empty=None) -> None:
+        """Give every date of one series the same points, in order of first appearance.
+
+        A requested point that first appears at a later date keeps its identity: it is added to the
+        earlier dates with null values, and a date missing a point of an earlier date gets nulls for it.
+        Tags of a cell are merged over the dates. ``range_dict`` entries (one value per point, as the
+        ``walk_tree`` walker stores them) are reordered and padded with ``empty`` (a value, or for the
+        month walker a list of values) to match the shared point list.
+        """
+        cells = {}
+        merged = []
+        lookups = {}
+        for date in dates:
+            lookup = {}
+            tags = coords[date].get("tags") or [()] * len(coords[date]["composite"])
+            for i, (cell, point_tags) in enumerate(zip(map(tuple, coords[date]["composite"]), tags)):
+                lookup.setdefault(cell, i)
+                if cell not in cells:
+                    cells[cell] = len(cells)
+                    merged.append(set())
+                merged[cells[cell]].update(point_tags)
+            lookups[date] = lookup
+        shared = [list(cell) for cell in cells]
+        shared_tags = [sorted(point, key=lambda tag: (tag_sort_key(tag[0]), str(tag[1]))) for point in merged]
+        for date in dates:
+            lookup = lookups[date]
+            if [tuple(c) for c in coords[date]["composite"]] != list(cells):
+                for key in [key for key in range_dict if key[0] == date]:
+                    old = range_dict[key]
+                    order = [lookup.get(cell) for cell in cells]
+                    range_dict[key] = [old[i] if i is not None and i < len(old) else copy.copy(empty) for i in order]
+            coords[date]["composite"] = [list(cell) for cell in shared]
+            coords[date]["tags"] = [list(point) for point in shared_tags]
 
     def walk_tree(
         self,
@@ -1226,36 +1388,26 @@ class Encoder(ABC):
                 leaf_dates = fields["dates"]
 
             lon_values = [float(val) for val in lon_values]
-            # A point without data is kept, with null values (see ``walk_tree``).
-            result = [float(val) if val is not None else val for val in result]
+            result = [float(val) if val is not None else None for val in result]
 
-            n_dates = len(leaf_dates)
-            n_levels = len(fields["levels"])
-            n_params = len(fields["param"])
-
-            date_len = len(result) / n_dates if n_dates else len(result)
-            level_len = date_len / n_levels if n_levels else date_len
-            para_len = level_len / n_params if n_params else level_len
-
-            for d, date in enumerate(leaf_dates):
-                if any(val is not None for val in result[int(d * date_len) : int((d + 1) * date_len)]):
-                    fields.setdefault("_dates_with_data", set()).add(date)
-
-            # Append this leaf's longitude values to composite coords for
-            # every date key in scope.
             for date in leaf_dates:
                 append_composite_coords_month(date, lon_values, lat, tags)
 
-            for d, date in enumerate(leaf_dates):
-                for l, level in enumerate(fields["levels"]):  # noqa: E741
-                    for i, num in enumerate(fields["number"]):
-                        for j, para in enumerate(fields["param"]):
-                            key = (date, level, num, para)
-                            if key not in range_dict:
-                                range_dict[key] = []
-                            start = int(d * date_len + l * level_len + j * para_len)
-                            end = int(start + len(lon_values))
-                            range_dict[key].append(result[start:end])
+            # Compressed results follow the full root-to-leaf axis order,
+            # not an assumed (date, level, param) order. In particular clmn
+            # commonly has levelist outside month/year.
+            axes = _ctx.get("_axes", [])
+            names = [name for name, _values in axes]
+            combinations = itertools.product(*(values for _name, values in axes))
+            for index, combination in enumerate(combinations):
+                record = dict(zip(names, combination))
+                date = _year_month_key(record["year"], record["month"])
+                key = (date, record.get("levelist", 0), record.get("number", 0), record["param"])
+                start = index * len(lon_values)
+                data = result[start : start + len(lon_values)]
+                if any(value is not None for value in data):
+                    fields.setdefault("_dates_with_data", set()).add(date)
+                range_dict.setdefault(key, []).append(data)
 
         if len(tree.children) != 0:
             for child in tree.children:
@@ -1273,6 +1425,8 @@ class Encoder(ABC):
 
                 # Build a child context that inherits the current year/month
                 child_ctx = dict(_ctx)
+                if child.axis.name in ("year", "month", "levelist", "number", "param"):
+                    child_ctx["_axes"] = _ctx.get("_axes", []) + [(child.axis.name, child.values)]
 
                 if result is not None:
                     if child.axis.name == "latitude":
@@ -1396,6 +1550,8 @@ class Encoder(ABC):
         records = []
 
         def emit(full_path, flat_result, tags):
+            if not len(flat_result):
+                return
             axis_names = [name for name, _ in full_path]
             axis_values = [values for _, values in full_path]
             for idx, combo in enumerate(itertools.product(*axis_values)):
@@ -1503,7 +1659,7 @@ class Encoder(ABC):
                         # Reanalysis (efcl): the valid time on ``t`` replaces date and step.
                         meta.pop("step", None)
                     add_label(meta, label)
-                    coverages[key] = {"meta": meta, "entries": {}}
+                    coverages[key] = {"meta": meta, "entries": {}, "tag_index": tag_index}
                     coverage_ref[key] = ref
 
                 if para not in param_order:
@@ -1515,8 +1671,6 @@ class Encoder(ABC):
                 coverages[key]["entries"].setdefault(entry, {})[para] = None if value is None else float(value)
 
         coverages = {key: cov for key, cov in coverages.items() if coverage_ref[key] in refs_with_data}
-        if not coverages:
-            raise ValueError("No data was returned.")
 
         ordered = [coverages[key] for key in sorted(coverages, key=lambda k: k)]
         return ordered, param_order
@@ -1549,7 +1703,7 @@ class Encoder(ABC):
             self.add_parameter(para)
 
         for cov in coverages:
-            entries = cov["entries"]
+            entries = dict(sorted(cov["entries"].items(), key=lambda item: (item[0][3], item[0][1], item[0][2])))
             valid = next(iter(entries))[0]
             composite = []
             for _valid, lat, lon, level in entries:
@@ -1557,4 +1711,4 @@ class Encoder(ABC):
             val_dict = {para: [values.get(para) for values in entries.values()] for para in param_order}
             self.add_coverage(cov["meta"], {"composite": composite, "t": [valid]}, val_dict, include_z)
 
-        return self.covjson
+        return self._finalize_collection()

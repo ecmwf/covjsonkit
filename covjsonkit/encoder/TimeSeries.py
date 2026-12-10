@@ -57,6 +57,14 @@ class TimeSeries(Encoder):
         entries = expand_points_by_tags(self._multipoint_tags, points)
         return self.force_multi or len(entries) > 1
 
+    def _configure_dated_points(self, coords, dates):
+        """Output shape when the points can differ from date to date (one coverage per date).
+
+        MultiPointSeries as soon as more than one point was requested over all the dates, even if
+        no single date holds more than one (a point that first appears at a later date).
+        """
+        return self.force_multi or len(self._requested_points(coords, dates)) > 1
+
     def add_coverage(self, mars_metadata, coords, values, include_z=False):
         new_coverage = {}
         new_coverage["mars:metadata"] = {}
@@ -81,6 +89,7 @@ class TimeSeries(Encoder):
         coverage["domain"]["axes"] = axes
 
     def add_range(self, coverage, values):
+        values = self._present_values(values)
         for parameter in values.keys():
             param = self.convert_param_id_to_param(parameter)
             coverage["ranges"][param] = {}
@@ -182,6 +191,7 @@ class TimeSeries(Encoder):
         return values
 
     def add_multipoint_range(self, coverage, t_values, composite, values):
+        values = self._present_values(values)
         for parameter in values.keys():
             param = self.convert_param_id_to_param(parameter)
             coverage["ranges"][param] = {
@@ -243,6 +253,9 @@ class TimeSeries(Encoder):
         this via its ``has_forecast_date is False`` fast-path, while the
         MultiPointSeries decoder keys off the ``composite`` axis directly.
         """
+        # The dates of the series share its points: a point that first appears at a later hdate is a
+        # point of the whole series, with null values at the hdates it lacks.
+        self._union_series_points(coords, range_dict, fields["dates"])
         points = len(coords[fields["dates"][0]]["composite"])
         first_date = fields["dates"][0]
 
@@ -297,7 +310,7 @@ class TimeSeries(Encoder):
                 mm.pop("step", None)
                 mm.pop("Forecast date", None)
                 self.add_multipoint_coverage(mm, t_values, pts, val_dict, include_z=include_z, levels=levels)
-            return self.covjson
+            return self._finalize_collection()
 
         for i, label in expand_points_by_tags(coords[first_date].get("tags"), points):
             lat = coords[first_date]["composite"][i][0]
@@ -330,7 +343,7 @@ class TimeSeries(Encoder):
                     }
                     self.add_coverage(mm, coord_entry, val_dict, fields.get("has_level_axis", False))
 
-        return self.covjson
+        return self._finalize_collection()
 
     def from_xarray(self, datasets):
         """
@@ -383,7 +396,7 @@ class TimeSeries(Encoder):
                     include_z=include_z,
                 )
 
-        return self.covjson
+        return self._finalize_collection()
 
     def from_polytope(self, result, date_key: str = "date", reforecast: bool = False) -> dict:
         """Encode a polytope ``TensorIndexTree`` result into a PointSeries CoverageJSON collection.
@@ -434,12 +447,15 @@ class TimeSeries(Encoder):
         coordinates = {}
 
         levels = fields["levels"]
-        if fields["param"] == 0:
-            raise ValueError("No data was returned.")
+        if fields["param"] == 0 or not fields["dates"]:
+            return self._finalize_collection()
         for para in fields["param"]:
             self.add_parameter(para)
 
         logging.debug("The parameters added were: %s", self.parameters)  # noqa: E501
+
+        if not fields["dates"]:
+            return self._finalize_collection()
 
         # Reanalysis code path: collapse all hdates for a point into a single
         # coverage. Strictly limited to class=ce, stream=efcl over the hdate axis
@@ -447,16 +463,18 @@ class TimeSeries(Encoder):
         if date_key == "hdate" and mars_metadata.get("class") == "ce" and mars_metadata.get("stream") == "efcl":
             return self._collapse_reanalysis(fields, coords, mars_metadata, range_dict)
 
-        points = len(coords[fields["dates"][0]]["composite"])
+        # The points can differ from date to date (a requested point may first appear at a later
+        # date); every date keeps the points it holds, as the streaming encoder does.
+        points = {date: len(coords[date]["composite"]) for date in fields["dates"]}
 
         # Emit-time output-shape decision: force MultiPointSeries when requested,
-        # otherwise auto-upgrade PointSeries -> MultiPointSeries for multi-point requests.
-        use_multi = self._configure_points(coords[fields["dates"][0]], points)
+        # otherwise auto-upgrade PointSeries -> MultiPointSeries when more than one point was requested.
+        use_multi = self._configure_dated_points(coords, fields["dates"])
         self.covjson["domainType"] = "MultiPointSeries" if use_multi else "PointSeries"
 
         for date in fields["dates"]:
             coordinates[date] = []
-            for i, point in enumerate(range(points)):
+            for i in range(points[date]):
                 coordinates[date].append(
                     {
                         "latitude": [coords[date]["composite"][i][0]],
@@ -495,11 +513,13 @@ class TimeSeries(Encoder):
             # spatial point and every level onto a shared t-axis + composite axis.
             levels = fields["levels"] if include_z else fields["levels"][:1]
             for date in fields["dates"]:
+                # The identity mapping (labels) is that of the points of this date.
+                self._multipoint_tags = coords[date].get("tags")
                 # t-axis is identical for all points on a given date.
                 t_values = coordinates[date][0]["t"]
                 # composite values are [x, y] = [lon, lat] per spec (swap from the
                 # internal [lat, lon] storage).
-                pts = [[coords[date]["composite"][i][1], coords[date]["composite"][i][0]] for i in range(points)]
+                pts = [[coords[date]["composite"][i][1], coords[date]["composite"][i][0]] for i in range(points[date])]
                 for num in fields["number"]:
                     val_dict = {}
                     for para in fields["param"]:
@@ -507,7 +527,7 @@ class TimeSeries(Encoder):
                         flat = []
                         first_error = None
                         for step in fields["step"]:
-                            for i in range(points):
+                            for i in range(points[date]):
                                 for level in levels:
                                     key = (date, level, num, para, step)
                                     try:
@@ -530,8 +550,15 @@ class TimeSeries(Encoder):
                     mm.pop("step", None)
                     self.add_multipoint_coverage(mm, t_values, pts, val_dict, include_z=include_z, levels=levels)
         else:
-            for i, label in expand_points_by_tags(coords[fields["dates"][0]].get("tags"), points):
+            date_entries = {
+                date: expand_points_by_tags(coords[date].get("tags"), points[date]) for date in fields["dates"]
+            }
+            # Request order: the n-th requested point of every date, then the next one.
+            for index in range(max(len(entries) for entries in date_entries.values())):
                 for date in fields["dates"]:
+                    if index >= len(date_entries[date]):
+                        continue
+                    i, label = date_entries[date][index]
                     for level in fields["levels"]:
                         for num in fields["number"]:
                             val_dict = {}
@@ -564,7 +591,7 @@ class TimeSeries(Encoder):
         logging.debug("Coverage creation: %s", end)  # noqa: E501
         logging.debug("Coverage creation: %s", delta)  # noqa: E501
 
-        return self.covjson
+        return self._finalize_collection()
 
     def from_polytope_reforecast(self, result) -> dict:
         """Encode separate-datetime reforecast/reanalysis data (``class=ce``).
@@ -640,6 +667,8 @@ class TimeSeries(Encoder):
 
         def emit(full_path, flat_result, tags):
             nonlocal forecast_result
+            if not len(flat_result):
+                return
             axis_names = [name for name, _ in full_path]
             axis_values = [values for _, values in full_path]
             for idx, combo in enumerate(itertools.product(*axis_values)):
@@ -784,7 +813,7 @@ class TimeSeries(Encoder):
         coverage_order = [key for key in coverage_order if key in coverages]
 
         if not coverages:
-            raise ValueError("No data was returned.")
+            return self._finalize_collection()
 
         for para in param_order:
             self.add_parameter(para)
@@ -797,15 +826,19 @@ class TimeSeries(Encoder):
             coverage_order.sort(key=lambda k: tag_sort_key(coverages[k]["tag_index"]))
 
         def series_of(cov):
-            """Return ``(t_values, val_dict)`` for one accumulated coverage."""
+            """Return ``(slots, val_dict)`` for one accumulated coverage.
+
+            A slot is ``(valid_time, run_reference)``: two runs valid at the same instant
+            are distinct slots, so cells can be aligned without mixing their runs.
+            """
             params = cov["params"]
             paras = list(params.keys())
-            reference = params[paras[0]]
-            # Stable sort by valid-time; ties preserve insertion order.
-            order = sorted(range(len(reference)), key=lambda i: reference[i][0])
-            t_values = [iso_utc(reference[i][0]) for i in order]
-            val_dict = {para: [params[para][i][1] for i in order] for para in paras}
-            return t_values, val_dict
+            by_slot = {}
+            for para in paras:
+                by_slot[para] = {(stamp, reference): value for stamp, value, reference in params[para]}
+            slots = sorted({slot for values in by_slot.values() for slot in values})
+            val_dict = {para: [by_slot[para].get(slot) for slot in slots] for para in paras}
+            return slots, val_dict
 
         # Emit-time output-shape decision: a single spatial point stays a
         # PointSeries; several points (or an explicit ``multipointseries``
@@ -871,21 +904,20 @@ class TimeSeries(Encoder):
                         f"group {gkey} is missing {len(cells) - len(present)} point(s)."
                     )
                 first_cov = coverages[members[present[0]]]
-                t_values, first_vals = series_of(first_cov)
+                cell_series = {cell: series_of(coverages[members[cell]]) for cell in present}
+                # Align cells on (valid time, run reference), never on the valid time alone.
+                slots = sorted({slot for cell_slots, _values in cell_series.values() for slot in cell_slots})
+                t_values = [iso_utc(stamp) for stamp, _reference in slots]
+                parameters = [
+                    para for para in param_order if any(para in values for _slots, values in cell_series.values())
+                ]
                 per_cell = []
                 for cell in cells:
-                    if cell not in members:
-                        # Missing (point, level) cell: null series on the shared t-axis.
-                        per_cell.append({para: [None] * len(t_values) for para in first_vals})
-                        continue
-                    t_p, vals_p = series_of(coverages[members[cell]])
-                    if t_p != t_values or set(vals_p) != set(first_vals):
-                        raise ValueError(
-                            "MultiPointSeries requires every point to share the same valid-times and parameters."
-                        )
-                    per_cell.append(vals_p)
+                    cell_slots, values = cell_series.get(cell, ([], {}))
+                    aligned = {para: dict(zip(cell_slots, values.get(para, []))) for para in parameters}
+                    per_cell.append({para: [aligned[para].get(slot) for slot in slots] for para in parameters})
                 val_dict = {}
-                for para in first_vals:
+                for para in parameters:
                     # Row-major [t, composite]: t outer, composite (point-major, level) inner.
                     val_dict[para] = [vals[para][ti] for ti in range(len(t_values)) for vals in per_cell]
                 pts = [[lon, lat] for lat, lon in point_order]
@@ -893,11 +925,12 @@ class TimeSeries(Encoder):
                 if include_z:
                     meta.pop("levelist", None)  # levels live in the composite z component
                 self.add_multipoint_coverage(meta, t_values, pts, val_dict, include_z=include_z, levels=levels)
-            return self.covjson
+            return self._finalize_collection()
 
         for key in coverage_order:
             cov = coverages[key]
-            t_values, val_dict = series_of(cov)
+            slots, val_dict = series_of(cov)
+            t_values = [iso_utc(stamp) for stamp, _reference in slots]
             coord_entry = {
                 "latitude": [cov["lat"]],
                 "longitude": [cov["lon"]],
@@ -906,7 +939,7 @@ class TimeSeries(Encoder):
             }
             self.add_coverage(cov["meta"], coord_entry, val_dict, include_z)
 
-        return self.covjson
+        return self._finalize_collection()
 
     def from_polytope_month(self, result):
         """Convert a Polytope result for monthly-mean streams (e.g. clmn) into CovJSON.
@@ -941,8 +974,8 @@ class TimeSeries(Encoder):
         include_z = fields["has_level_axis"]
         self._set_references(include_z)
 
-        if fields["param"] == 0:
-            raise ValueError("No data was returned.")
+        if fields["param"] == 0 or not fields["dates"]:
+            return self._finalize_collection()
         for para in fields["param"]:
             self.add_parameter(para)
 
@@ -952,6 +985,9 @@ class TimeSeries(Encoder):
         if not fields["dates"]:
             raise ValueError("No year/month data was found in the result tree.")
         first_date = fields["dates"][0]
+        # The months form one series: a point that first appears at a later month is a point of the
+        # whole series, with null values at the months it lacks.
+        self._union_series_points(coords, range_dict, fields["dates"], empty=[None])
         points = len(coords[first_date]["composite"])
 
         # Build coordinate structures: one entry per spatial point per date.
@@ -1022,7 +1058,7 @@ class TimeSeries(Encoder):
             end = time.time()
             logging.debug("Coverage creation ends: %s", end)
             logging.debug("Coverage creation takes: %s", end - start)
-            return self.covjson
+            return self._finalize_collection()
 
         for i, label in expand_points_by_tags(coords[first_date].get("tags"), points):
             for j, level in enumerate(fields["levels"]):
@@ -1056,7 +1092,7 @@ class TimeSeries(Encoder):
         logging.debug("Coverage creation ends: %s", end)
         logging.debug("Coverage creation takes: %s", end - start)
 
-        return self.covjson
+        return self._finalize_collection()
 
     @staticmethod
     def _set_step_forecast_date(mm, dates):
@@ -1101,8 +1137,8 @@ class TimeSeries(Encoder):
 
         coordinates = {}
 
-        if fields["param"] == 0:
-            raise ValueError("No data was returned.")
+        if fields["param"] == 0 or not fields["dates"]:
+            return self._finalize_collection()
         for para in fields["param"]:
             self.add_parameter(para)
 
@@ -1190,7 +1226,7 @@ class TimeSeries(Encoder):
             delta = end - start
             logging.debug("Coverage creation: %s", end)  # noqa: E501
             logging.debug("Coverage creation: %s", delta)  # noqa: E501
-            return self.covjson
+            return self._finalize_collection()
 
         for i, label in expand_points_by_tags(coords[fields["dates"][0]].get("tags"), points):
             for j, level in enumerate(fields["levels"]):
@@ -1220,4 +1256,4 @@ class TimeSeries(Encoder):
         logging.debug("Coverage creation: %s", end)  # noqa: E501
         logging.debug("Coverage creation: %s", delta)  # noqa: E501
 
-        return self.covjson
+        return self._finalize_collection()

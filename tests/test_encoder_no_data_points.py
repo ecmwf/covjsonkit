@@ -195,10 +195,11 @@ def test_null_point_in_one_date_only(kind, labelled):
 
 
 @pytest.mark.parametrize("kind", ["pointseries", "position", "polygon"])
-def test_no_data_for_any_point_raises(kind):
+def test_no_data_for_any_point_is_empty(kind):
     tree = forecast_tree([(*POINTS[0], [None]), (*POINTS[1], [None])], point_factory=make_null_point)
-    with pytest.raises(ValueError, match="No data was returned"):
-        encode(kind, tree)
+    result = encode(kind, tree)
+    assert result["coverages"] == []
+    assert result["parameters"] == {}
 
 
 # -- step / month / reforecast paths --
@@ -238,8 +239,9 @@ def test_step_date_without_any_data_dropped(kind):
     tree = step_tree3(make_null_point, [None, None])
     for leaf in leaves(tree):  # every point null: nothing to return
         leaf.result = [None, None]
-    with pytest.raises(ValueError, match="No data was returned"):
-        encode(kind, tree, "from_polytope_step")
+    result = encode(kind, tree, "from_polytope_step")
+    assert result["coverages"] == []
+    assert result["parameters"] == {}
 
 
 @LABELLED

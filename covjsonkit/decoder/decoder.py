@@ -176,6 +176,19 @@ class Decoder(ABC):
             return composite["values"][0][composite["coordinates"].index("t")]
         return 0
 
+    @staticmethod
+    def range_values(ranges, parameter):
+        """Return the values of ``parameter`` in a coverage's ``ranges``.
+
+        The encoders omit the range of a parameter that has no data in a coverage, while the
+        collection still declares it for the coverages that do. Such a parameter reads as
+        ``None`` (``NaN`` in a dataset) for every cell of the coverage, which all share one length.
+        """
+        array = ranges.get(parameter)
+        if array is not None:
+            return array["values"]
+        return [None] * (len(next(iter(ranges.values()))["values"]) if ranges else 0)
+
     @abstractmethod
     def get_ranges(self):
         pass
