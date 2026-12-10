@@ -3,7 +3,7 @@
 ``CovjsonStreamEncoder`` consumes the block IR produced by polytope-mars (``polytope_mars.blocks``) and
 returns the CoverageJSON document in pieces: ``begin(header)`` -> collection opening,
 ``encode_iter(block)`` -> the fragments of one block, ``end()`` -> collection closing.  Concatenating the
-pieces gives exactly the bytes the legacy path produced with
+pieces in the default legacy mode gives exactly the bytes the legacy path produced with
 ``json.dumps(encoder.from_polytope*(tree)).encode()``, except that missing values (NaN) are written as
 ``null``.
 
@@ -26,14 +26,25 @@ The fragments of a block must be consumed completely and in order before the nex
 encoder's state advances as they are produced).  ``encode(block)`` is the buffered equivalent,
 ``b"".join(encode_iter(block))``, kept for callers that want one ``bytes`` per block.
 
-Document layout: this encoder currently writes the *legacy* covjsonkit 0.2.26 CoverageJSON layout
-(``latitude``/``longitude``/``levelist`` axes, or a ``composite`` tuple axis whose coordinates are named
-so; a single CRS84 ``referencing`` entry; one-dimensional ranges; composite tuples ordered
-``[lat, lon, level]``, or ``[t, lat, lon, level]`` for buffered Trajectory), not the OGC-spec-compliant
-layout of the ``develop`` branch.  It is expected to move to the spec layout in a later release.
+Document layout: ``layout="legacy"`` (the default for existing callers) writes the covjsonkit 0.2.26
+layout. ``layout="spec"`` writes longitude-first composites, x/y/(z) axes, scalar ranges and split
+spatial/temporal/vertical references. The producer supplies valid ISO UTC times and vertical presence;
+the numeric formatting and streamed-array fragment guarantees are identical in both layouts.
+Spec point domains additionally read compact ``header.tag_sets`` / ``block.tag_ids`` and request
+inventory. MultiPointSeries uses one canonical sorted cell domain per run/member, point-major levels,
+and explicit request-to-composite mappings. Position/PointSeries/VerticalProfile expand tags in
+request order. The optional ``max_point_buffer_bytes`` safeguard refuses point buffering above a
+conservative retained-array/output model. Unset or None means no limit, as in legacy mode. It is not
+an RSS or producer whole-tree extraction limit; the high-water estimate is collected in either case.
+``point_buffer_estimated_bytes_max`` reports its high-water estimate; ``close()`` releases arrays.
 
-Protocol: ``begin(header)`` must be called first (it resets the encoder), then the blocks, then ``end()``;
-without ``end()`` the document is not valid JSON.  Errors: ``RuntimeError`` when ``end()`` is called
+Area features (bounding box, circle, frame, polygon) stream as ``MultiPoint`` in the spec layout, one
+coverage per group, without labels. Use ``end_iter()`` to finalize, and own ``close()`` in a
+``finally`` block: it releases buffered point arrays.
+
+Protocol: ``begin(header)`` must be called first, then the blocks, then ``end_iter()`` (or the
+joining convenience ``end()``); without finalization the document is not valid JSON. Errors:
+``RuntimeError`` when ``end()`` is called
 before ``begin()`` and, for the streamed domains, when a values block arrives before the coordinates of
 its group; ``ValueError`` (or ``OverflowError``, see :class:`CovjsonStreamEncoder`) for an invalid
 ``max_fragment_bytes`` (at construction) and, from ``end()``, for an unsupported domain type (once a
@@ -45,6 +56,7 @@ polytope-mars (their definitions are ``polytope_mars/blocks.py``):
 
 * header: ``feature_type``, ``domain_type``, ``time_axis``, ``parameters`` (each with ``id``,
   ``shortname``, ``name``, ``unit``, ``description``), ``referencing_coordinates``, ``extra``;
+  spec producers also provide ``include_z`` (actual vertical presence);
 * group (``block.group``): ``index``, ``t``, ``params``, ``levels``, ``n_points``, ``mars_metadata``;
 * coordinates block: ``group``, ``lat``, ``lon`` (float arrays); values block: ``group``, ``param``,
   ``level``, ``values`` (float array, NaN = missing); group end: only ``group``.
@@ -77,7 +89,8 @@ Semantics of the block contract:
 
 Domain types: ``MultiPoint`` and ``Trajectory`` with ``time_axis == "hdate"`` are written as the blocks
 arrive; their array text is sliced as described above, and a multi-level group keeps its coordinates
-until its values start.  ``PointSeries``, ``VerticalProfile`` and the other ``Trajectory`` collections
+until its values start. ``PointSeries``, point ``MultiPointSeries``, ``VerticalProfile`` and the other
+``Trajectory`` collections
 are expected to be small and their coverages cut across field groups (PointSeries point-major by default
 or series-major; Trajectory one coverage per series), so their groups are buffered and all their
 coverages are serialised by ``end()``.  For any other ``domain_type`` ``end()``
@@ -184,6 +197,47 @@ def composite_tuples(lat, lon, level) -> bytes:
     return b", ".join([b"[" + a + b", " + o + suffix for a, o in zip(format_floats(lat), format_floats(lon))])
 
 
+def spec_composite_tuples(lat, lon, level, include_z) -> bytes:
+    """Longitude-first tuples, constructed only for the current fragment."""
+    if include_z:
+        return composite_tuples(lon, lat, level)
+    lon = np.ascontiguousarray(lon, dtype=np.float64)
+    lat = np.ascontiguousarray(lat, dtype=np.float64)
+    if not (_needs_repr(lon).any() or _needs_repr(lat).any()):
+        return orjson.dumps(np.column_stack((lon, lat)), option=orjson.OPT_SERIALIZE_NUMPY)[1:-1].replace(b",", b", ")
+    return b", ".join(b"[" + x + b", " + y + b"]" for x, y in zip(format_floats(lon), format_floats(lat)))
+
+
+def spec_referencing(domain, include_z) -> list:
+    """Reference entries in each non-streaming encoder's insertion order."""
+    spatial = {"coordinates": ["x", "y"], "system": dict(_CRS)}
+    temporal = {"coordinates": ["t"], "system": {"type": "TemporalRS", "calendar": "Gregorian"}}
+    vertical = {"coordinates": ["z"], "system": {"type": "VerticalCRS"}}
+    if domain == "VerticalProfile":
+        return [spatial] + ([vertical] if include_z else []) + [temporal]
+    return [spatial, temporal] + ([vertical] if include_z else [])
+
+
+def spec_buffered_coverage(cov, domain, include_z):
+    """Apply spec axis/range formatting to the shared buffered assembly."""
+    axes = cov["domain"]["axes"]
+    if domain == "Trajectory":
+        tuples = axes["composite"]["values"]
+        axes["composite"]["values"] = [[t, lon, lat] + ([z] if include_z else []) for t, lat, lon, z in tuples]
+        range_axis = "composite"
+    else:
+        renamed = {"x": axes["longitude"], "y": axes["latitude"]}
+        if include_z:
+            renamed["z"] = axes["levelist"]
+        renamed["t"] = axes["t"]
+        cov["domain"]["axes"] = renamed
+        range_axis = "z" if domain == "VerticalProfile" else "t"
+    for rng in cov["ranges"].values():
+        scalar = len(rng["values"]) == 1
+        rng["shape"] = [] if scalar else [len(rng["values"])]
+        rng["axisNames"] = [] if scalar else [range_axis]
+
+
 def _py_values(values) -> list:
     """Floats for ``json.dumps``; NaN -> None."""
     return [None if (v is None or (isinstance(v, float) and not math.isfinite(v))) else v for v in values]
@@ -206,14 +260,19 @@ def _series(groups) -> list:
     """Consecutive buffered groups with equal metadata and levels form one coverage series."""
     series = []
     for g in groups:
-        if series and series[-1][0]["meta"] == g["meta"] and series[-1][0]["levels"] == g["levels"]:
+        if (
+            series
+            and series[-1][0]["meta"] == g["meta"]
+            and series[-1][0]["levels"] == g["levels"]
+            and series[-1][0].get("run") == g.get("run")
+        ):
             series[-1].append(g)
         else:
             series.append([g])
     return series
 
 
-def pointseries_coverages(groups, header, shortname) -> list:
+def pointseries_coverages(groups, header, shortname, *, layout="legacy") -> list:
     """Legacy PointSeries layout (TimeSeries / Position encoders): one coverage per (point, series, level).
 
     A series is a run of field groups (time instants) sharing their coverage metadata; its ``t`` axis is
@@ -221,7 +280,7 @@ def pointseries_coverages(groups, header, shortname) -> list:
     ``header.extra["pointseries_order"] == "series_major"``.  Position coverages from ``from_polytope``
     write the first level on their levelist axis whatever their level (preserved quirk).
     """
-    position_quirk = header.feature_type == "position" and header.time_axis == "date"
+    position_quirk = header.feature_type == "position" and header.time_axis == "date" and layout == "legacy"
     order = (header.extra or {}).get("pointseries_order", "point_major")
     all_series = _series(groups)
 
@@ -367,8 +426,10 @@ class CovjsonStreamEncoder:
     ``end()``; the document is the concatenation of everything returned, in order.  See the module
     docstring for the block contract and for which domain types are streamed.
 
-    ``config`` is a dict (polytope-mars passes its ``encoders.covjson`` section); its only key read here is
-    ``max_fragment_bytes``.  The limit is ``config["max_fragment_bytes"]`` if that is truthy, else the
+    ``config`` is a dict; ``layout`` (if present) overrides the constructor's ``layout`` argument.
+    The default layout is ``legacy`` for old callers. Spec producers supply ``header.include_z``
+    and ISO UTC valid times in ``group.t``; no forecast-time calculation happens in this writer.
+    The fragment limit is ``config["max_fragment_bytes"]`` if that is truthy, else the
     ``max_fragment_bytes`` argument (default :data:`DEFAULT_MAX_FRAGMENT_BYTES`); a falsy config value
     (``None``, ``0``, ``""``, ``False``) is ignored and falls back to the argument, whatever its own
     validity.  The chosen value is converted with ``int()`` and must then be positive: floats are
@@ -385,10 +446,20 @@ class CovjsonStreamEncoder:
     content_type = "application/prs.coverage+json"
     file_extension = "covjson"
 
-    def __init__(self, config=None, max_fragment_bytes: int = DEFAULT_MAX_FRAGMENT_BYTES):
+    def __init__(self, config=None, max_fragment_bytes: int = DEFAULT_MAX_FRAGMENT_BYTES, layout="legacy"):
         self.config = dict(config or {})
+        self.layout = self.config.get("layout", layout)
+        if self.layout not in ("legacy", "spec"):
+            raise ValueError(f"Unknown CovJSON layout {self.layout!r}; expected 'legacy' or 'spec'")
         #: upper bound on one fragment of :meth:`encode_iter` (``config["max_fragment_bytes"]`` wins)
         self.max_fragment_bytes = _fragment_limit(self.config.get("max_fragment_bytes") or max_fragment_bytes)
+        self.max_point_buffer_bytes = self.config.get("max_point_buffer_bytes")
+        if self.max_point_buffer_bytes is not None and (
+            isinstance(self.max_point_buffer_bytes, bool)
+            or not isinstance(self.max_point_buffer_bytes, int)
+            or self.max_point_buffer_bytes <= 0
+        ):
+            raise ValueError("max_point_buffer_bytes must be a positive integer or None")
         self._header = None
         self.n_coverages = 0
         self._streaming = True
@@ -415,10 +486,18 @@ class CovjsonStreamEncoder:
         ``domain_type`` of ``"shapefile"`` is written as ``"MultiPoint"`` but is not a supported domain:
         ``end()`` raises ``ValueError`` for it once the stream held a completed group.
         """
+        self.close()
         self._header = header
         self.n_coverages = 0
+        self.point_buffer_estimated_bytes = 0
+        self.point_buffer_estimated_bytes_max = 0
         self._shortname = {p.id: p.shortname for p in header.parameters}
         self._coordinates = list(header.referencing_coordinates)
+        self._include_z = getattr(header, "include_z", "z" in self._coordinates)
+        if self.layout == "spec":
+            self._coordinates = (["t"] if header.domain_type == "Trajectory" else []) + ["x", "y"]
+            if self._include_z:
+                self._coordinates.append("z")
         #: ids of the parameters some coverage has a range for; the collection's ``parameters`` lists
         #: these, so a reader can take it as the list of what the result holds
         self._present: set = set()
@@ -464,10 +543,26 @@ class CovjsonStreamEncoder:
                 out.append((b", " if self.n_coverages or i else b"") + _dumps(cov))
             self.n_coverages += len(covs)
             self._buffered = []
+            self.point_buffer_estimated_bytes = 0
         parameters = {p.shortname: _parameter(p) for p in self.header.parameters if p.id in self._present}
         referencing = [{"coordinates": self._coordinates, "system": dict(_CRS)}]
+        if self.layout == "spec":
+            referencing = spec_referencing(self.header.domain_type, self._include_z)
         out.append(b'], "referencing": ' + _dumps(referencing) + b', "parameters": ' + _dumps(parameters) + b"}")
         return b"".join(out)
+
+    def end_iter(self):
+        """Finalization as an iterator (the closing bytes of :meth:`end`), releasing the buffers after."""
+        try:
+            yield self.end()
+        finally:
+            self.close()
+
+    def close(self):
+        """Release temporary storage, including after an abandoned stream."""
+        self._buffered = []
+        self._current = None
+        self.point_buffer_estimated_bytes = 0
 
     # -- MultiPoint: stream -------------------------------------------------------------------------------
 
@@ -475,8 +570,14 @@ class CovjsonStreamEncoder:
         g = block.group
         if not self._streaming:
             cur = self._buffer_group(g)
+            self._reserve_points(block, coordinates=True)
             cur["lat"].append(np.asarray(block.lat, dtype=np.float64))
             cur["lon"].append(np.asarray(block.lon, dtype=np.float64))
+            if self.layout == "spec":
+                ids = getattr(block, "tag_ids", None)
+                cur.setdefault("tag_ids", []).append(
+                    np.asarray(ids) if ids is not None else np.full(len(block.lat), -1, dtype=np.int32)
+                )
             return
         if self._current is None or self._current.group is not g:
             yield self._open_coverage(g)
@@ -494,8 +595,17 @@ class CovjsonStreamEncoder:
         lat = np.asarray(lat)
         lon = np.asarray(lon)
         item = 2 * _FLOAT_CHARS + 8 + len(_dumps(level))  # "[lat, lon, level], "
+        time_prefix = b""
+        if self.layout == "spec" and self.header.domain_type == "Trajectory":
+            time_prefix = _dumps(cur.group.t[0]) + b", "
+            item += len(time_prefix)
         for a, b in _fragment_slices(lat.size, item, self.max_fragment_bytes):
-            body = composite_tuples(lat[a:b], lon[a:b], level)
+            if self.layout == "spec":
+                body = spec_composite_tuples(lat[a:b], lon[a:b], level, self._include_z)
+                if time_prefix:
+                    body = body.replace(b"[", b"[" + time_prefix)
+            else:
+                body = composite_tuples(lat[a:b], lon[a:b], level)
             if not body:
                 continue
             sep = b", " if cur.n_tuples else b""
@@ -529,6 +639,7 @@ class CovjsonStreamEncoder:
         self._present.add(block.param)
         if not self._streaming:
             cur = self._buffer_group(g)
+            self._reserve_points(block, coordinates=False)
             cur["values"].setdefault((block.param, block.level), []).append(np.asarray(block.values, dtype=np.float64))
             return
         cur = self._open()
@@ -537,8 +648,13 @@ class CovjsonStreamEncoder:
             name = self._shortname.get(block.param, block.param)
             n = g.n_points * max(1, len(g.levels))
             head = b"]}, " if cur.param is not None else b""
-            head += _dumps(name) + b': {"type": "NdArray", "dataType": "float", "shape": [' + str(n).encode()
-            head += b'], "axisNames": [' + _dumps(str(name)) + b'], "values": ['
+            if self.layout == "spec":
+                shape, axes = ([], []) if n == 1 else ([n], ["composite"])
+                head += _dumps(name) + b': {"type": "NdArray", "dataType": "float", "shape": ' + _dumps(shape)
+                head += b', "axisNames": ' + _dumps(axes) + b', "values": ['
+            else:
+                head += _dumps(name) + b': {"type": "NdArray", "dataType": "float", "shape": [' + str(n).encode()
+                head += b'], "axisNames": [' + _dumps(str(name)) + b'], "values": ['
             cur.param = block.param
             cur.n_values = 0
             yield head
@@ -558,6 +674,16 @@ class CovjsonStreamEncoder:
                 cur["lat"] = np.concatenate(cur["lat"]) if cur["lat"] else np.empty(0)
                 cur["lon"] = np.concatenate(cur["lon"]) if cur["lon"] else np.empty(0)
                 cur["values"] = {k: np.concatenate(v) for k, v in cur["values"].items()}
+                if "tag_ids" in cur:
+                    cur["tag_ids"] = np.concatenate(cur["tag_ids"])
+                if self.layout == "spec" and self.header.domain_type in (
+                    "PointSeries",
+                    "VerticalProfile",
+                    "MultiPointSeries",
+                ):
+                    n = len(cur["lat"])
+                    if len(cur["lon"]) != n or any(len(array) != n for array in cur["values"].values()):
+                        raise ValueError("Point coordinate and value arrays must have equal lengths")
                 cur["done"] = True
             return
         cur = self._current
@@ -568,6 +694,38 @@ class CovjsonStreamEncoder:
         self._current = None
 
     # -- buffered domains ---------------------------------------------------------------------------------
+
+    def _reserve_points(self, block, *, coordinates):
+        """Track the array/output model and optional safeguard, not the caller's whole-tree allocation."""
+        if self.layout != "spec" or self.header.domain_type not in (
+            "PointSeries",
+            "VerticalProfile",
+            "MultiPointSeries",
+        ):
+            return
+        inventory = getattr(self.header, "request_inventory", ())
+        expansion = max(1, math.ceil(len(inventory) / max(1, block.group.n_points)))
+        if coordinates:
+            # Arrays/tags/index dictionaries and per-request coverage scaffolding.
+            coverages = 1 if self.header.domain_type == "MultiPointSeries" else len(block.lat) * expansion
+            added = len(block.lat) * 256 + coverages * (1024 + len(_dumps(block.group.mars_metadata)))
+            added += len(_dumps(inventory))
+        else:
+            # float64 retained arrays, output Python float/list slots and JSON text.
+            added = len(block.values) * 72 * expansion
+        self._charge_point_bytes(added)
+
+    def _charge_point_bytes(self, added):
+        self.point_buffer_estimated_bytes += added
+        self.point_buffer_estimated_bytes_max = max(
+            self.point_buffer_estimated_bytes_max, self.point_buffer_estimated_bytes
+        )
+        if self.max_point_buffer_bytes is not None and self.point_buffer_estimated_bytes > self.max_point_buffer_bytes:
+            self._buffered = []
+            raise ValueError(
+                "Spec point buffering exceeds max_point_buffer_bytes; request fewer points/times/levels "
+                "or raise the configured point buffer limit"
+            )
 
     def _buffer_group(self, g) -> dict:
         if not self._buffered or self._buffered[-1]["group"] is not g:
@@ -584,6 +742,11 @@ class CovjsonStreamEncoder:
                     "done": False,
                 }
             )
+            if self.layout == "spec" and self.header.time_axis == "hdate" and self.header.feature_type != "timeseries":
+                path = getattr(g, "path", {})
+                self._buffered[-1]["run"] = tuple(path.get(k) for k in ("hdate", "date", "time", "number"))
+            if self.layout == "spec" and getattr(g, "series_key", ()):
+                self._buffered[-1]["run"] = g.series_key
         return self._buffered[-1]
 
     def _buffered_coverages(self) -> list:
@@ -591,10 +754,21 @@ class CovjsonStreamEncoder:
         if not groups:
             return []
         domain = self.header.domain_type
+        if self.layout == "spec" and domain in ("PointSeries", "VerticalProfile", "MultiPointSeries"):
+            from .stream_points import multipoint_coverages, points_coverages
+
+            if domain == "MultiPointSeries":
+                return list(multipoint_coverages(groups, self.header, self._shortname, self._charge_point_bytes))
+            return list(points_coverages(groups, self.header, self._shortname))
         if domain == "PointSeries":
-            return pointseries_coverages(groups, self.header, self._shortname)
-        if domain == "VerticalProfile":
-            return verticalprofile_coverages(groups, self.header, self._shortname)
-        if domain == "Trajectory":
-            return trajectory_coverages(groups, self.header, self._shortname, self._coordinates)
-        raise ValueError(f"Unsupported domain type {domain!r}")
+            covs = pointseries_coverages(groups, self.header, self._shortname, layout=self.layout)
+        elif domain == "VerticalProfile":
+            covs = verticalprofile_coverages(groups, self.header, self._shortname)
+        elif domain == "Trajectory":
+            covs = trajectory_coverages(groups, self.header, self._shortname, self._coordinates)
+        else:
+            raise ValueError(f"Unsupported domain type {domain!r}")
+        if self.layout == "spec":
+            for cov in covs:
+                spec_buffered_coverage(cov, domain, self._include_z)
+        return covs
