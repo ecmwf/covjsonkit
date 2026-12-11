@@ -8,6 +8,8 @@ class Wkt(Decoder):
         super().__init__(covjson)
         self.domains = self.get_domains()
         self.ranges = self.get_ranges()
+        if not self.coverages:
+            return
         # Backwards-compatible composite ordering: derive x/y/z positions from
         # the ``composite`` axis's ``coordinates`` labels (reads both x/y[/z]
         # and legacy latitude/longitude/levelist labels).

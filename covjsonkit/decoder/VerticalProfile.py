@@ -9,6 +9,8 @@ class VerticalProfile(Decoder):
         super().__init__(covjson)
         self.domains = self.get_domains()
         self.ranges = self.get_ranges()
+        if not self.coverages:
+            return
         # Backwards-compatible axis-name detection: read both spec-compliant
         # coverages (x/y/z) and legacy coverages (longitude/latitude/levelist).
         # Semantics are preserved: x == longitude, y == latitude.

@@ -17,16 +17,9 @@ class BoundingBox(Decoder):
         super().__init__(covjson)
         self.domains = self.get_domains()
         self.ranges = self.get_ranges()
-        # Backwards-compatible composite ordering: derive the position of the
-        # longitude (x), latitude (y) and optional vertical (z) components from
-        # the ``composite`` axis's ``coordinates`` labels. This reads both
-        # spec-compliant coverages (labels x/y[/z], values [lon, lat[, level]])
-        # and legacy coverages (labels latitude/longitude/levelist, values
-        # [lat, lon[, level]]).
-        labels = self.domains[0]["axes"]["composite"]["coordinates"]
-        self.x_idx = self._label_index(labels, ("x", "longitude"))
-        self.y_idx = self._label_index(labels, ("y", "latitude"))
-        self.z_idx = self._label_index(labels, ("z", "levelist"), required=False)
+        if not self.coverages:
+            return
+        self.x_idx, self.y_idx, self.z_idx = self._area_composite_indices()
 
     @staticmethod
     def _label_index(labels, names, required=True):

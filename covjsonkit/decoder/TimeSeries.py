@@ -10,6 +10,8 @@ class TimeSeries(Decoder):
         super().__init__(covjson)
         self.domains = self.get_domains()
         self.ranges = self.get_ranges()
+        if not self.coverages:
+            return
         first_axes = self.covjson["coverages"][0]["domain"]["axes"]
         # MultiPointSeries coverages carry a ``composite`` (x/y tuple) axis and a
         # shared ``t`` axis. Detect this to switch to the combined decode paths.

@@ -82,8 +82,9 @@ dates are separate decisions.
 
 **Where/state:** covjsonkit #135/#137, merged to develop. The non-streaming encoders
 (`from_polytope*`) always write the spec layout; the streaming encoder writes either
-layout (§8). The decoders in covjsonkit read both layouts, but a client that reads the
-JSON directly must be updated for the spec layout.
+layout (§8). The decoders in covjsonkit read both layouts: `to_xarray()` auto-detects
+the document layout (`legacy=None`); see §9 for explicit overrides. A client that
+reads the JSON directly must be updated for the spec layout.
 
 | | Before (legacy layout, 0.2.26) | After (spec layout) |
 |---|---|---|
@@ -451,10 +452,26 @@ keyword. Design and rules:
 [xarray_refactor_design.md](xarray_refactor_design.md).
 
 Before, `to_xarray()` used different dimension names per feature and often returned a
-list of Datasets. Now every feature except trajectory returns **one Dataset** with one
-shared vocabulary, built so earthkit-data can turn it into a FieldList.
+list of Datasets. Now `to_xarray(legacy=None)` (the default) **auto-detects the wire
+layout**: legacy documents retain the historical decoder structure; spec documents
+use the canonical decoder. With spec input every feature except trajectory returns
+**one Dataset** with a shared vocabulary, built for earthkit-data FieldLists.
 
-| | Before (`legacy=True`) | Now (default) |
+Detection uses geographic referencing first: exactly `x`/`y` identifies the spec
+layout, with time and any vertical coordinate referenced separately. Legacy
+referencing combines latitude/longitude/levelist (or x/y/z, sometimes including t).
+Without geographic referencing, legacy axis names or range `axisNames` that are
+not domain axes select legacy; otherwise spec is assumed. Composite names alone
+are not enough: legacy area tuples labelled x/y/z still store latitude first.
+
+`legacy=True` explicitly selects the historical decoder for either wire layout.
+`legacy=False` explicitly selects the canonical decoder and requires spec input.
+`time_dims` only applies to the canonical path. Empty collections, including
+streamed empty documents, return an empty Dataset in every mode.
+
+The following comparison describes **spec input**:
+
+| | Historical (`legacy=True`) | Canonical (default for spec input) |
 |---|---|---|
 | Return type | Dataset, or a list (per point, per member) | always one Dataset |
 | Time | `t`; `datetime`+`t`; `datetimes`+`steps`; `datetime`+`time` | `forecast_reference_time` + `step` (as earthkit-data 1.x); `valid_time` on request or when the run time is unknown |
@@ -467,11 +484,11 @@ shared vocabulary, built so earthkit-data can turn it into a FieldList.
 
 ```python
 decoded = Covjsonkit().decode(covjson)
-ds = decoded.to_xarray()  # one canonical Dataset, except trajectory
-ds = decoded.to_xarray(time_dims="valid_time")
-old = decoded.to_xarray(legacy=True)
-fields = decoded.to_field_dicts()
-fieldlist = decoded.to_fieldlist()  # needs covjsonkit[earthkit]
+ds = decoded.to_xarray()  # auto: historical for legacy input, canonical for spec input
+ds = decoded.to_xarray(legacy=False, time_dims="valid_time")  # spec input only
+old = decoded.to_xarray(legacy=True)  # historical structure, either wire layout
+fields = decoded.to_field_dicts()  # spec input
+fieldlist = decoded.to_fieldlist()  # spec input; needs covjsonkit[earthkit]
 ```
 
 **Before** (`legacy=True`), 2 points, 2 times, 2 ensemble members (MultiPointSeries):
@@ -605,6 +622,17 @@ differ on purpose, keeping the MARS vocabulary:
 - Trajectory output is unchanged.
 - How long `to_xarray(legacy=True)` is kept is a release-policy decision that is not made.
 
+**Compatibility with released 0.2.28.** Legacy area composites are read by position
+(latitude, longitude, optional level), including misleading x/y/z labels. Two
+intentional fixes already on develop remain: area `datetimes` uses forecast
+reference time rather than valid time when steps are separate, and per-point
+Dataset lists group all time axes for each requested point together (rather than
+interleaving points). Dataset values are unchanged by that list reordering.
+The historical Position decoder still uses set ordering for run datetimes, as
+0.2.28 did; order can vary with `PYTHONHASHSEED` and is not a version difference.
+Original malformed oracle files can still fail (ragged missing-field ranges and
+a trajectory with no time component); auto-detection is not input repair.
+
 ## Unreleased migration notes
 
 - Update raw CoverageJSON readers for x/y/z names, longitude-first composites, split
@@ -618,9 +646,11 @@ differ on purpose, keeping the MARS vocabulary:
   collections and cells without data kept as null in area output (#155).
 - **#108 rejects north-first bounding boxes.** Send SW then NE in axes order; west > east
   is a crossing, not a request for the complementary longitude span.
-- #156 changes the default xarray return type and dimension names from the first release
-  that contains it. Request `legacy=True`
-  explicitly during migration, or adapt to the canonical Dataset/`time_dims` API.
+- `to_xarray()` auto-detects legacy versus spec input, including earthkit-data's
+  no-argument CoverageJSON reader call. Legacy service output keeps the historical
+  structure; spec service output uses #156's canonical Dataset and dimension names.
+  Use `legacy=True` to retain the historical structure with spec input, or adapt to
+  the canonical Dataset/`time_dims` API. `legacy=False` requires spec input.
 - The polytope-mars server default stays `layout: legacy` (the old output). With #130 a
   server or a request can select `spec`; plan client migration before changing a
   deployment's default. The setting is separate from the decoder's `legacy` flag.
