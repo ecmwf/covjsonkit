@@ -108,7 +108,7 @@ def test_multilevel_mapping_and_decoder():
     cj = Covjsonkit().encode("CoverageCollection", "timeseries").from_polytope_reforecast(tree)
     cov = cj["coverages"][0]
     assert len(cj["coverages"]) == 1
-    assert cov["mars:pointCompositeIndices"] == [[2, 3], [0, 1], [0, 1]]
+    assert cov["mars:pointCompositeIndices"] == [1, 0, 0]
     assert cov["mars:pointLabels"] == ["C", "A", "B"]
     assert cov["ranges"]["t"]["values"] == [1.0, 2.0, 3.0, 4.0]
     ds = Covjsonkit().decode(cj).to_xarray(legacy=True)

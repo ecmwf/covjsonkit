@@ -22,11 +22,12 @@ def pointseries_view(covjson):
         width = len(cells)
         times = axes["t"]["values"]
         assert all(r["shape"] == [len(times), width] for r in coverage["ranges"].values())
-        mapping = coverage.get("mars:pointCompositeIndices", list(range(width)))
+        n_levels = len({cell[2] for cell in cells}) if "z" in composite["coordinates"] else 1
+        mapping = coverage.get("mars:pointCompositeIndices", list(range(width // n_levels)))
         names = coverage.get("mars:pointLabels", [None] * len(mapping))
         assert len(names) == len(mapping)
         for request_index, (entry, label) in enumerate(zip(mapping, names)):
-            for index in entry if isinstance(entry, list) else [entry]:
+            for index in range(entry * n_levels, (entry + 1) * n_levels):
                 point = deepcopy(coverage)
                 point.pop("mars:pointCompositeIndices", None)
                 point.pop("mars:pointLabels", None)

@@ -343,29 +343,23 @@ def _expand_request_mapping(coverage, cov, h_of_entry, entry_levels):
     labels = cov.get("mars:pointLabels", [None] * len(mapping))
     if not isinstance(labels, list) or len(labels) != len(mapping):
         raise ValueError("mars:pointLabels must have one entry per requested point")
-    with_levels = any(level is not None for level in entry_levels)
-    indices_by_point = {}
-    for i, horizontal_index in enumerate(h_of_entry):
-        indices_by_point.setdefault(horizontal_index, set()).add(i)
+    if any(level is not None for level in entry_levels):
+        # Mapping indices name horizontal locations, not individual composite entries.
+        # Every location must have the same consecutive levels, including null-valued cells.
+        n_points, n_levels = len(coverage.horizontal), len(coverage.levels)
+        if h_of_entry != [i for i in range(n_points) for _ in range(n_levels)] or entry_levels != (
+            coverage.levels * n_points
+        ):
+            raise ValueError("Point composite mapping requires point-major entries with the same levels at every point")
     sources = []
     horizontal = []
     occurrences = {}
     for entry, label in zip(mapping, labels):
         if label is not None and (isinstance(label, bool) or not isinstance(label, (str, int))):
             raise ValueError("mars:pointLabels must contain strings, integers or null")
-        if with_levels:
-            if not isinstance(entry, list) or not entry:
-                raise ValueError("A z-composite mapping entry must list all levels of one point")
-            indices = entry
-        else:
-            indices = [entry]
-        if not all(isinstance(i, int) and not isinstance(i, bool) and 0 <= i < len(h_of_entry) for i in indices):
-            raise ValueError("Point composite mapping index is not a valid composite position")
-        source = h_of_entry[indices[0]]
-        if any(h_of_entry[i] != source for i in indices):
-            raise ValueError("A point composite mapping entry refers to several horizontal points")
-        if with_levels and (len(set(indices)) != len(indices) or set(indices) != indices_by_point[source]):
-            raise ValueError("A z-composite mapping entry must list all levels exactly once")
+        if not isinstance(entry, int) or isinstance(entry, bool) or not 0 <= entry < len(coverage.horizontal):
+            raise ValueError("Point composite mapping index is not a valid horizontal position")
+        source = entry
         lat, lon, _ = coverage.horizontal[source]
         identity = (label, lat, lon)
         occurrence = occurrences.get(identity, 0)

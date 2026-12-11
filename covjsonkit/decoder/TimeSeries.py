@@ -451,9 +451,8 @@ class TimeSeries(Decoder):
 
             mapping = coverage.get("mars:pointCompositeIndices")
             if mapping is not None:
-                composite_indices = [entry[0] if isinstance(entry, list) else entry for entry in mapping]
-                point_indices = [grid[0][i] for i in composite_indices] if grid is not None else composite_indices
-                dss = dss.isel(points=point_indices)
+                # The mapping already indexes horizontal locations, with or without levels.
+                dss = dss.isel(points=mapping)
                 if "mars:pointLabels" in coverage:
                     dss = dss.assign_coords(label=("points", coverage["mars:pointLabels"]))
 

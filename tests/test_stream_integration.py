@@ -60,7 +60,7 @@ def test_encoder_reuse_preserves_composite_order_and_releases_buffers():
             [20.0, 50.0, 500],
             [20.0, 50.0, 850],
         ]
-        assert cov["mars:pointCompositeIndices"] == [[0, 1], [2, 3]]
+        assert cov["mars:pointCompositeIndices"] == [0, 1]
         assert cov["ranges"]["p"]["values"] == [1.0, 3.0, 2.0, 4.0]
         assert encoder._buffered == []
         assert encoder.point_buffer_estimated_bytes == 0

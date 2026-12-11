@@ -160,9 +160,8 @@ class TimeSeries(Encoder):
         composite = self.add_multipoint_domain(new_coverage, t_values, points, include_z, levels)
         self.add_multipoint_range(new_coverage, t_values, composite, values)
         if self._multipoint_tags and any(self._multipoint_tags):
-            new_coverage["mars:pointCompositeIndices"] = (
-                [[i * n_levels + level for level in range(n_levels)] for i in indices] if include_z else indices
-            )
+            # Horizontal location index, independent of the number of levels.
+            new_coverage["mars:pointCompositeIndices"] = indices
             labels = [label for _, label in entries]
             if any(label is not None for label in labels):
                 new_coverage["mars:pointLabels"] = labels

@@ -35,15 +35,15 @@ The coverage-level mapping is:
  "mars:pointLabels": ["reading", "bonn-south", "bonn-north"]}
 ```
 
-For two levels per cell, composite entries are point-major then level and the
-mapping becomes `[[2,3],[0,1],[0,1]]`. The domain stores values once; a consumer
+With levels, the mapping is still `[1, 0, 0]`: one integer per requested horizontal
+location, as approved by Adam Warde. Composite entries are point-major, with the
+same consecutive z values at every location, including null-valued cells.
+`composite_index = point_index * n_levels + level_position`, with zero-based
+positions in the first location's z-value order. Without levels the index is the
+composite entry position, unchanged. The domain stores values once; a consumer
 expands request identities using the indices. Two requested points on one cell
-therefore still select MPS in #154. Single-request PointSeries retains its old
-coverage layout; explicitly forced single-point MPS uses a mapping.
-
-**Pending owner review:** the coverage-level names and scalar-surface/array-with-z
-shape above are exactly #154's implementation, provisionally accepted for the
-integration. No alternate mapping or sentinel is defined by this document.
+therefore still select MPS. Single-request PointSeries retains its old coverage
+layout; explicitly forced single-point MPS uses a mapping.
 
 ## Missing data and order
 

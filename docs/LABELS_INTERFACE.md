@@ -2,10 +2,9 @@
 
 Status: 10 December 2026. polytope-mars #105 request support, #125 tests and #126 block
 tags, and covjsonkit #154/#155/#156 (output support and the canonical decoder), are
-merged to develop. The MultiPointSeries mapping below is
-**pending owner review**: it is provisionally accepted for integration, not a finalized
-public schema. Read [CHANGES_GUIDE.md](CHANGES_GUIDE.md) for availability and
-prerequisites.
+merged to develop. Adam Warde approved the single-integer MultiPointSeries mapping
+below, with or without levels. Read [CHANGES_GUIDE.md](CHANGES_GUIDE.md) for
+availability and prerequisites.
 
 ## 1. Request contract
 
@@ -41,7 +40,7 @@ metadata key is `mars:metadata.label`. Never add it solely because a request ind
 Wholly absent fields/parameters/runs and empty collections follow the shared encoder
 fixes (#155), not an invented sentinel or a blanket all-null-field rule.
 
-## 3. Point MultiPointSeries mapping — pending owner review
+## 3. Point MultiPointSeries mapping
 
 An MPS coverage stores each unique grid cell once, latitude then longitude sorted. Its
 axes are `t` and composite; tuples are `[lon, lat(, level)]`. Each coverage has its own
@@ -52,11 +51,14 @@ mapping, beside `mars:metadata`, `domain` and `ranges`:
  "mars:pointLabels": ["reading", "bonn-south", "bonn-north"]}
 ```
 
-- Entries are in **request order**, not cell order. Indices are zero-based into
-  `domain.axes.composite.values`. Repeated indices retain duplicate requests.
-- For z-bearing composites, an entry is an array of all that request's level indices in
-  composite order. For two levels: `[[2, 3], [0, 1], [0, 1]]`. Levels remain in the same
-  coverage, point-major then level.
+- Entries are in **request order**, not cell order. Each is one zero-based integer
+  indexing the unique horizontal locations in `domain.axes.composite.values`.
+  Repeated indices retain duplicate requests.
+- With z the mapping remains `[1, 0, 0]`. Every location has the same consecutive
+  levels in the composite's z-value order:
+  `composite_index = point_index * n_levels + level_position` (zero-based).
+  Read the level order from the first location's entries; null cells keep their entries.
+  Without z the index is the composite entry position, unchanged.
 - Indexed requests without labels still get indices; omit `mars:pointLabels` when no
   labels were supplied. A tree with no tags gets neither member.
 - The arrays have one entry per logical requested point, not one per time/member or per
@@ -114,7 +116,7 @@ polytope tree.
    upstream, and covjsonkit cannot invent a snapped cell that was never selected.
 3. **Area features** carry no labels (§1).
 4. **Streaming** writes labels only in the spec layout (selected in polytope-mars with
-   #130, open).
+   #130, merged to develop).
 5. **Tensogram** output defines no label schema.
 
 ## 6. What changed vs before

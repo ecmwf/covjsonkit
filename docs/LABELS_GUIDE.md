@@ -3,8 +3,8 @@
 Status: 10 December 2026. Request validation and tags are merged in polytope-mars
 #105; output support is merged in covjsonkit #154 and #155; label-output tests are
 merged in polytope-mars #125. The canonical decoder is covjsonkit #156 (merged to
-develop). Labels in
-streamed output need the spec layout, which polytope-mars selects with #130 (open). See
+develop). Labels in streamed output need the spec layout, selected by polytope-mars
+#130 (merged to develop on 10 December, alongside covjsonkit #153–#157 and #162). See
 the availability table in [CHANGES_GUIDE.md](CHANGES_GUIDE.md).
 
 Labels need per-point tags from polytope-python (`tags_of_point`, newer than 2.1.21;
@@ -108,10 +108,14 @@ identities go into a mapping on the coverage:
  "mars:pointLabels": ["reading", "bonn-south", "bonn-north"]}
 ```
 
-Entries are in request order and indices point into `domain.axes.composite.values`.
-`mars:pointLabels` is omitted when no labels were sent; the indices stay. Details,
-including levels: [LABELS_INTERFACE.md](LABELS_INTERFACE.md). The placement of these two
-members is provisionally accepted, not a finalized public schema.
+Entries are in request order, one integer per requested point, with or without levels.
+Each index selects a unique horizontal location in `domain.axes.composite.values`.
+Without levels this is the composite entry index. With levels, each location's levels
+are consecutive in the same z-value order, including null-valued cells:
+`composite_index = point_index * n_levels + level_position` (zero-based).
+Read the level order from the first location's composite entries.
+`mars:pointLabels` is omitted when no labels were sent; the indices stay. Details:
+[LABELS_INTERFACE.md](LABELS_INTERFACE.md).
 
 ### position
 

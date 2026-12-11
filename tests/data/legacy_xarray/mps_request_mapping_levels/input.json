@@ -78,18 +78,9 @@
         }
       },
       "mars:pointCompositeIndices": [
-        [
-          2,
-          3
-        ],
-        [
-          0,
-          1
-        ],
-        [
-          0,
-          1
-        ]
+        1,
+        0,
+        0
       ],
       "mars:pointLabels": [
         "Missing",
@@ -173,18 +164,9 @@
         }
       },
       "mars:pointCompositeIndices": [
-        [
-          2,
-          3
-        ],
-        [
-          0,
-          1
-        ],
-        [
-          0,
-          1
-        ]
+        1,
+        0,
+        0
       ],
       "mars:pointLabels": [
         "Missing",

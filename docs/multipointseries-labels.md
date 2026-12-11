@@ -18,19 +18,24 @@ For tagged point requests, each coverage has these extension members beside
  "mars:pointLabels": ["Reading", "Bonn-South", "Bonn-North"]}
 ```
 
-Entries are in request order. Each index is zero-based into
-`domain.axes.composite.values`. Multiple requests may reference the same cell.
-A cell with missing data remains in the composite, with `null` range values.
-Only a date/run with no data anywhere is dropped, as in #121.
+Entries are in request order. Each integer is the zero-based index of a horizontal
+location among the unique locations in `domain.axes.composite.values`. Multiple
+requests may reference the same location. Without z this is the composite entry
+index, unchanged.
 
-When the composite includes z, each mapping entry is instead an array listing
-the composite indices of **all** levels of that requested point, in composite
-level order. For two levels, the example becomes:
+With z the mapping is still `[1, 0, 0]`, not a list of level indices per request.
+Every location has the same ordered levels, consecutive in the composite. For
+zero-based `level_position` in the first location's z-value order:
 
-```json
-{"mars:pointCompositeIndices": [[2, 3], [0, 1], [0, 1]],
- "mars:pointLabels": ["Reading", "Bonn-South", "Bonn-North"]}
+```python
+composite_index = point_index * n_levels + level_position
 ```
+
+For two levels, point index 1 selects composite entries 2 and 3. MultiPointSeries
+has no separate z axis: read the level order from the composite's z components.
+Missing data remains `null` in the full point × level cross product; it never
+removes entries or changes the index formula. Only a date/run with no data
+anywhere is dropped.
 
 The mapping is present even when tags carry `(index, None)` (unlabelled
 requests), preserving duplicates and request order. `mars:pointLabels` is omitted
@@ -62,7 +67,7 @@ Both `to_xarray()` and `to_xarray(legacy=True)` expand mappings into request-ord
 The default returns one canonical Dataset with forecast_reference_time/step
 (or valid_time when the run is unknown), optional number/levelist, then points.
 `legacy=True` keeps the pre-refactor layouts, including the list of datasets
-for several member/run coverages. Its mapping expansion is unchanged from #154.
+for several member/run coverages. Both mapping readers use horizontal indices.
 
 Point identity in the default decoder: a coverage is identified by its `label`,
 else by its points plus the occurrence among identical coverages at the same
@@ -87,12 +92,10 @@ also carry per-value tag tables: split their values/results and read
 node-tag fallback; compressed multi-cell leaves with only a union of tags cannot
 unambiguously describe request identity.
 
-## Review question
+## Mapping decision
 
-The guide specified the two member names, but not exact placement or the
-multi-level JSON shape. Are coverage-level members, scalar indices for surface
-data and arrays of composite indices for z data acceptable? This avoids another
-level-count convention and refers directly to actual composite positions.
+Adam Warde approved one integer per requested point, with or without levels.
+This replaces the unreleased list-of-level-indices form; no-level output is unchanged.
 
 ## Tests inherited from #121
 

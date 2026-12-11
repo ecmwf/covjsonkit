@@ -229,10 +229,8 @@ def multipoint_coverages(groups, header, shortnames, reserve_output=None):
         }
         point_entries = entries([tagged[cell] for cell in cells])
         if any(tagged.values()):
-            indices = [i for i, _ in point_entries]
-            cov["mars:pointCompositeIndices"] = (
-                [[i * len(levels) + j for j in range(len(levels))] for i in indices] if header.include_z else indices
-            )
+            # Horizontal location index; composite entry = index * len(levels) + level position.
+            cov["mars:pointCompositeIndices"] = [i for i, _ in point_entries]
             labels = [label for _, label in point_entries]
             if any(label is not None for label in labels):
                 cov["mars:pointLabels"] = labels

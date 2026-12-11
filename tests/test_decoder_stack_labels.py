@@ -262,14 +262,14 @@ def test_bad_surface_mapping_is_rejected(mapping):
         Covjsonkit().decode(covjson).to_xarray()
 
 
-def test_bad_label_count_and_incomplete_z_mapping_are_rejected():
+def test_bad_label_count_and_list_z_mapping_are_rejected():
     covjson = mapped_levels()
     covjson["coverages"][0]["mars:pointLabels"] = ["only-one"]
     with pytest.raises(ValueError, match="one entry per requested point"):
         Covjsonkit().decode(covjson).to_field_dicts()
     covjson = mapped_levels()
     covjson["coverages"][0]["mars:pointCompositeIndices"][0] = [2]
-    with pytest.raises(ValueError, match="all levels exactly once"):
+    with pytest.raises(ValueError, match="valid horizontal position"):
         Covjsonkit().decode(covjson).to_xarray()
 
 
@@ -331,3 +331,28 @@ def test_earthkit_coveragejson_reader_matches_direct_decoder(tmp_path):
     path.write_bytes(orjson.dumps(covjson, option=orjson.OPT_SERIALIZE_NUMPY))
     via_reader = ekd.from_source("file", path).to_xarray()
     xr.testing.assert_identical(via_reader, Covjsonkit().decode(covjson).to_xarray())
+
+
+@pytest.mark.parametrize("mapping", [[-1], [2], [True], [[0, 1]], [0.5]])
+def test_bad_horizontal_mapping_with_levels_is_rejected(mapping):
+    covjson = mapped_levels()
+    covjson["coverages"][0]["mars:pointCompositeIndices"] = mapping
+    covjson["coverages"][0].pop("mars:pointLabels")
+    with pytest.raises(ValueError, match="valid horizontal position"):
+        Covjsonkit().decode(covjson).to_xarray()
+
+
+@pytest.mark.parametrize("sparse", [False, True])
+def test_mapped_composite_requires_point_major_shared_levels(sparse):
+    covjson = mapped_levels()
+    coverage = covjson["coverages"][0]
+    cells = coverage["domain"]["axes"]["composite"]["values"]
+    # Keep ranges aligned while making the domain sparse or level-major.
+    indices = [0, 1, 2] if sparse else [0, 2, 1, 3]
+    coverage["domain"]["axes"]["composite"]["values"] = [cells[i] for i in indices]
+    for rng in coverage["ranges"].values():
+        rows = np.array(rng["values"], dtype=object).reshape(rng["shape"])
+        rng["values"] = rows[:, indices].ravel().tolist()
+        rng["shape"][1] = len(indices)
+    with pytest.raises(ValueError, match="point-major.*same levels"):
+        Covjsonkit().decode(covjson).to_xarray()
