@@ -1,0 +1,55 @@
+{
+    "type": "Coverage",
+    "domain": {
+        "type": "Domain",
+        "domainType": "Grid",
+        "axes": {
+            "x": {
+                "start": 1,
+                "stop": 3,
+                "num": 3
+            },
+            "y": {
+                "start": 20,
+                "stop": 21,
+                "num": 2
+            },
+            "z": {
+                "values": [
+                    1
+                ]
+            },
+            "t": {
+                "values": [
+                    "2008-01-01T04:00:00Z"
+                ]
+            }
+        }
+    },
+    "ranges": {
+        "temperature": {
+            "type": "NdArray",
+            "dataType": "float",
+            "axisNames": [
+                "t",
+                "z",
+                "y",
+                "x"
+            ],
+            "shape": [
+                1,
+                1,
+                3,
+                2
+            ],
+            "values": [
+                1,
+                2,
+                3,
+                4,
+                5,
+                6
+            ]
+        }
+    }
+}
