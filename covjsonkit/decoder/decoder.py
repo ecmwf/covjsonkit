@@ -3,12 +3,38 @@ import json
 from abc import ABC, abstractmethod
 
 import numpy as np
+import xarray as xr
 
 from covjsonkit.Coverage import Coverage
 from covjsonkit.CoverageCollection import CoverageCollection
 from covjsonkit.decoder.dataset import build_dataset
 from covjsonkit.decoder.fields import build_fields
 from covjsonkit.utils import coverage_to_coveragecollection
+
+
+def is_legacy_layout(covjson):
+    """Identify Polytope's legacy wire layout, not the requested xarray structure.
+
+    Combined geographic referencing is authoritative: legacy area composites
+    can be labelled x/y/z while still storing latitude before longitude.
+    Without referencing, use legacy axis/range names; otherwise prefer spec.
+    """
+    coverages = covjson.get("coverages", [covjson])
+    references = list(covjson.get("referencing", []))
+    for coverage in coverages:
+        references.extend(coverage.get("domain", {}).get("referencing", []))
+    for reference in references:
+        if reference.get("system", {}).get("type") == "GeographicCRS":
+            return set(reference.get("coordinates", [])) != {"x", "y"}
+    for coverage in coverages:
+        axes = coverage.get("domain", {}).get("axes", {})
+        names = set(axes) | set(axes.get("composite", {}).get("coordinates", []))
+        if names.intersection({"latitude", "longitude", "levelist"}):
+            return True
+        for array in coverage.get("ranges", {}).values():
+            if set(array.get("axisNames", [])) - set(axes):
+                return True
+    return False
 
 
 def _is_numeric_or_null(array) -> bool:
@@ -73,8 +99,8 @@ class Decoder(ABC):
             get_coordinates(): Abstract method for extracting coordinate data from the CovJSON.
             get_values(): Abstract method for extracting values from the CovJSON.
             to_geopandas(): Abstract method for converting the CovJSON data to a GeoPandas DataFrame.
-            to_xarray(): Convert the CovJSON data to the canonical xarray Dataset (``legacy=True``: the
-                feature's historical layout).
+            to_xarray(): Auto-detect the wire layout and convert to xarray (``legacy=True`` forces
+                the historical structure; ``legacy=False`` forces canonical output for spec input).
             to_field_dicts(): Convert the CovJSON data to earthkit-data "list-of-dicts" fields.
             to_fieldlist(): Convert the CovJSON data to an earthkit-data FieldList (needs earthkit-data).
         """
@@ -116,18 +142,29 @@ class Decoder(ABC):
 
     def get_referencing(self):
         coordinates = []
-        for coords in self.covjson["referencing"]:
+        for coords in self.covjson.get("referencing", []):
             coordinates.append(coords["coordinates"])
         return [coord for sublist in coordinates for coord in sublist]
 
     def get_mars_metadata(self):
         mars_metadata = []
-        if "mars:metadata" not in self.coverage.coverages[0]:
+        if not self.coverage.coverages or "mars:metadata" not in self.coverage.coverages[0]:
             return mars_metadata
         else:
             for coverage in self.coverage.coverages:
                 mars_metadata.append(coverage["mars:metadata"])
         return mars_metadata
+
+    def _area_composite_indices(self):
+        """Read legacy area tuples positionally, including misleading x/y/z labels."""
+        labels = self.domains[0]["axes"]["composite"]["coordinates"]
+        if is_legacy_layout(self.covjson):
+            return 1, 0, 2 if len(labels) > 2 else None
+        return (
+            self._label_index(labels, ("x", "longitude")),
+            self._label_index(labels, ("y", "latitude")),
+            self._label_index(labels, ("z", "levelist"), required=False),
+        )
 
     def _point_groups(self, domain_key, slot_key):
         """Group coverages into one group per requested point, in first-seen order.
@@ -226,14 +263,15 @@ class Decoder(ABC):
             self._fieldset_cache = fieldset
         return fieldset
 
-    def to_xarray(self, time_dims="auto", legacy=False):
-        """Convert the CovJSON data to an ``xarray.Dataset``.
+    def to_xarray(self, time_dims="auto", legacy=None):
+        """Convert CovJSON to an xarray Dataset (or historical per-point Dataset list).
 
-        By default the canonical, earthkit-compatible layout is returned (see
-        ``docs/xarray_refactor_design.md``): the time dimensions ``forecast_reference_time`` + ``step`` (as
-        earthkit-data 1.x; a size-1 one is a scalar coordinate, and ``valid_time`` is an auxiliary
-        coordinate), optional ``number`` / ``levelist`` dimensions and a ``points`` dimension (or
-        ``latitude`` / ``longitude`` for grids).
+        By default, auto-detect the document layout: legacy Polytope documents use
+        the feature's historical decoder, and spec documents use the canonical,
+        earthkit-compatible decoder (see ``docs/xarray_refactor_design.md``).
+        Canonical output uses ``forecast_reference_time`` + ``step``, optional
+        ``number`` / ``levelist`` and ``points`` (or grid latitude/longitude).
+        Empty collections return an empty Dataset in every mode.
 
         Args:
             time_dims: the time layout (earthkit-data 1.x's ``time_dims``; 0.x called it ``time_dim_mode``).
@@ -242,9 +280,16 @@ class Decoder(ABC):
                 ``"forecast"`` or ``["forecast_reference_time", "step"]``: force that layout (raises if a run
                 time is unknown). ``"valid_time"`` or ``["valid_time"]``: force ``valid_time`` as the
                 only time dimension, never squeezed (raises if valid times collide between runs).
-            legacy: if True, return this feature's historical layout unchanged
-                (``time_dims`` is ignored).
+            legacy: ``None`` (default) detects the wire layout from referencing,
+                then axis/range names. ``True`` forces the historical decoder
+                (``time_dims`` is ignored); ``False`` forces the canonical decoder,
+                which requires spec-layout input. Explicit ``True`` also supports
+                spec input, returning its historical xarray structure.
         """
+        if not self.coverages:
+            return xr.Dataset()
+        if legacy is None:
+            legacy = is_legacy_layout(self.covjson)
         if legacy:
             return self._to_xarray_legacy()
         return build_dataset(self._fieldset(), time_dims=time_dims)

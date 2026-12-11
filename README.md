@@ -71,8 +71,17 @@ print(decoder.type)
 print(decoder.parameters)
 print(decoder.get_referencing())
 
-ds = decoder.to_xarray()
+ds = decoder.to_xarray()  # auto-detect legacy or spec CoverageJSON (legacy=None)
 ```
+
+The default reads both deployed legacy Polytope output and spec-layout output.
+Legacy input returns the feature's historical Dataset (or per-point Dataset list);
+spec input returns the canonical Dataset (trajectories keep their historical structure).
+Use `decoder.to_xarray(legacy=True)` to force the historical structure for either
+input layout, or `decoder.to_xarray(legacy=False)` to force the canonical decoder
+(requires spec input). `time_dims` applies only to the canonical decoder.
+Empty collections, including streamed empty documents, return an empty Dataset.
+See [the change guide](docs/CHANGES_GUIDE.md#9-canonical-xarray-and-fieldlist-apis--breaking).
 
 
 ### Encoder

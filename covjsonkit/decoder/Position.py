@@ -10,6 +10,8 @@ class Position(Decoder):
         super().__init__(covjson)
         self.domains = self.get_domains()
         self.ranges = self.get_ranges()
+        if not self.coverages:
+            return
         first_axes = self.covjson["coverages"][0]["domain"]["axes"]
         # Backwards-compatible axis-name detection: read both spec-compliant
         # coverages (x/y/z) and legacy coverages (longitude/latitude/levelist).
