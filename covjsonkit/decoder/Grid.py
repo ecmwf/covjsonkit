@@ -11,6 +11,14 @@ from scipy.spatial import cKDTree
 from .decoder import Decoder
 
 
+def _axis_values(axis):
+    """Return axis values from either explicit "values" or a regular
+    axis (CoverageJSON "start"/"stop"/"num")."""
+    if "values" in axis:
+        return np.array(axis["values"])
+    return np.linspace(axis["start"], axis["stop"], int(axis["num"]))
+
+
 class Grid(Decoder):
     def __init__(self, covjson):
         super().__init__(covjson)
@@ -173,10 +181,10 @@ class Grid(Decoder):
         else:
             z_coords = "z"
 
-        steps = np.array(domain.get("t", {}).get("values", [0]))
-        levels = np.array(domain.get(z_coords, {}).get("values", [0]))
-        lat = np.array(domain[x_coords]["values"])
-        lon = np.array(domain[y_coords]["values"])
+        steps = _axis_values(domain.get("t", {"values": [0]}))
+        levels = _axis_values(domain.get(z_coords, {"values": [0]}))
+        lat = _axis_values(domain[x_coords])
+        lon = _axis_values(domain[y_coords])
 
         # Prepare arrays for each parameter
         data_arrays = {
